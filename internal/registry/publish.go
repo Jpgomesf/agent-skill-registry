@@ -180,39 +180,41 @@ func (s *Service) persist(ctx context.Context, req PublishRequest, sv *semver.Ve
 		PublishedBy:  req.Principal.KeyID,
 	}
 
-	var result PublishResult
+	// The blob-metadata upsert (ON CONFLICT DO NOTHING) and the version insert
+	// commit atomically. A concurrent (pack, version) publisher trips the UNIQUE
+	// constraint → ErrConflict, which aborts the transaction; re-arbitration must
+	// therefore run on a FRESH connection AFTER the tx, never inside the poisoned
+	// one (a re-read inside an aborted tx would surface as a 500).
 	txErr := s.tx.RunTx(ctx, func(ctx context.Context, repos TxRepos) error {
 		if err := repos.Blobs.Upsert(ctx, store.Blob{Digest: digest, SizeBytes: size, S3Key: blob.Key(digest)}); err != nil {
 			return err
 		}
-		if err := repos.Versions.Insert(ctx, row); err != nil {
-			if errors.Is(err, store.ErrConflict) {
-				// Concurrent same-version publisher won the race; re-arbitrate.
-				existing, gerr := repos.Versions.GetByVersion(ctx, pack.ID, canonical)
-				if gerr != nil {
-					return gerr
-				}
-				if existing.BlobDigest == digest {
-					result = PublishResult{Version: s.view(req.Name, existing), Created: false}
-					return nil
-				}
-				return Conflict(req.Name, canonical)
-			}
-			return err
-		}
-		inserted, gerr := repos.Versions.GetByVersion(ctx, pack.ID, canonical)
-		if gerr != nil {
-			return gerr
-		}
-		result = PublishResult{Version: s.view(req.Name, inserted), Created: true}
-		return nil
+		return repos.Versions.Insert(ctx, row)
 	})
 	if txErr != nil {
+		if errors.Is(txErr, store.ErrConflict) {
+			// Concurrent same-version publisher won the race: same digest → replay
+			// (200), different digest → conflict (409). Read on a fresh connection.
+			existing, gerr := s.versions.GetByVersion(ctx, pack.ID, canonical)
+			if gerr != nil {
+				return PublishResult{}, Internal(gerr)
+			}
+			if existing.BlobDigest == digest {
+				return PublishResult{Version: s.view(req.Name, existing), Created: false}, nil
+			}
+			return PublishResult{}, Conflict(req.Name, canonical)
+		}
 		var de *Error
 		if errors.As(txErr, &de) {
 			return PublishResult{}, de
 		}
 		return PublishResult{}, Internal(txErr)
 	}
-	return result, nil
+
+	// Committed. Read the persisted row (DB-populated id/published_at) for the view.
+	inserted, err := s.versions.GetByVersion(ctx, pack.ID, canonical)
+	if err != nil {
+		return PublishResult{}, Internal(err)
+	}
+	return PublishResult{Version: s.view(req.Name, inserted), Created: true}, nil
 }
