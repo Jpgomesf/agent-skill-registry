@@ -108,3 +108,76 @@ func TestFrontmatterBlock(t *testing.T) {
 		})
 	}
 }
+
+func TestParseManifest(t *testing.T) {
+	good := "---\nname: web-scraper\ndescription: Scrape stuff\nversion: 1.2.0\n---\nbody\n"
+
+	tests := []struct {
+		name          string
+		doc           string
+		pack          string
+		expectVersion string
+		wantReasons   []string // Reason of each FieldError, in order
+		wantWarnings  []string
+	}{
+		{"happy", good, "web-scraper", "1.2.0", nil, nil},
+		{"no delimiters", "name: x\n", "web-scraper", "", []string{ReasonBadFrontmatter}, nil},
+		{"malformed yaml", "---\nname: [unclosed\n---\n", "web-scraper", "", []string{ReasonBadFrontmatter}, nil},
+		{"name mismatch", good, "other", "1.2.0", []string{ReasonBadFrontmatter}, nil},
+		{
+			"empty description",
+			"---\nname: web-scraper\ndescription: \"\"\n---\n",
+			"web-scraper", "",
+			[]string{ReasonBadFrontmatter}, nil,
+		},
+		{
+			"version mismatch",
+			good, "web-scraper", "9.9.9",
+			[]string{ReasonBadFrontmatter}, nil,
+		},
+		{
+			"invalid semver version",
+			"---\nname: web-scraper\ndescription: ok\nversion: not-semver\n---\n",
+			"web-scraper", "",
+			[]string{ReasonBadFrontmatter}, nil,
+		},
+		{
+			"too many keywords",
+			"---\nname: web-scraper\ndescription: ok\nkeywords: " +
+				"[a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,q,r,s,t,u]\n---\n",
+			"web-scraper", "",
+			[]string{ReasonBadFrontmatter}, nil,
+		},
+		{
+			"unknown key warns not fails",
+			"---\nname: web-scraper\ndescription: ok\nauthor: joao\n---\n",
+			"web-scraper", "",
+			nil, []string{"unknown frontmatter key: author"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, warnings, errs := parseManifest([]byte(tt.doc), tt.pack, tt.expectVersion)
+			gotReasons := make([]string, len(errs))
+			for i, e := range errs {
+				gotReasons[i] = e.Reason
+			}
+			if len(gotReasons) != len(tt.wantReasons) {
+				t.Fatalf("reasons = %v, want %v", gotReasons, tt.wantReasons)
+			}
+			for i := range gotReasons {
+				if gotReasons[i] != tt.wantReasons[i] {
+					t.Fatalf("reasons = %v, want %v", gotReasons, tt.wantReasons)
+				}
+			}
+			if len(warnings) != len(tt.wantWarnings) {
+				t.Fatalf("warnings = %v, want %v", warnings, tt.wantWarnings)
+			}
+			for i := range warnings {
+				if warnings[i] != tt.wantWarnings[i] {
+					t.Fatalf("warnings = %v, want %v", warnings, tt.wantWarnings)
+				}
+			}
+		})
+	}
+}

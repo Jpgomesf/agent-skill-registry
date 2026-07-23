@@ -5,7 +5,11 @@ import (
 	"errors"
 	"io"
 	"path"
+	"sort"
 	"strings"
+
+	"github.com/Masterminds/semver/v3"
+	"github.com/goccy/go-yaml"
 )
 
 // errTooLarge trips once cumulative decompressed bytes exceed the cap.
@@ -79,4 +83,61 @@ func frontmatterBlock(data []byte) ([]byte, bool) {
 		return nil, false
 	}
 	return []byte(rest[:idx+1]), true
+}
+
+var knownKeys = map[string]bool{
+	"name": true, "description": true, "version": true,
+	"license": true, "keywords": true,
+}
+
+// parseManifest extracts and validates the SKILL.md frontmatter. It returns the
+// manifest, sorted forward-compat warnings, and a slice of FieldErrors (empty
+// when the manifest is valid). packName must equal manifest.name; a present
+// version must be valid semver and, when expectedVersion != "", equal it.
+func parseManifest(data []byte, packName, expectedVersion string) (Manifest, []string, []FieldError) {
+	block, ok := frontmatterBlock(data)
+	if !ok {
+		return Manifest{}, nil, []FieldError{{Field: "SKILL.md", Reason: ReasonBadFrontmatter}}
+	}
+
+	var raw map[string]any
+	if err := yaml.Unmarshal(block, &raw); err != nil {
+		return Manifest{}, nil, []FieldError{{Field: "frontmatter", Reason: ReasonBadFrontmatter}}
+	}
+	var m Manifest
+	if err := yaml.Unmarshal(block, &m); err != nil {
+		return Manifest{}, nil, []FieldError{{Field: "frontmatter", Reason: ReasonBadFrontmatter}}
+	}
+
+	var warnings []string
+	for k := range raw {
+		if !knownKeys[k] {
+			warnings = append(warnings, "unknown frontmatter key: "+k)
+		}
+	}
+	sort.Strings(warnings)
+
+	var errs []FieldError
+	if m.Name == "" || m.Name != packName {
+		errs = append(errs, FieldError{Field: "name", Reason: ReasonBadFrontmatter})
+	}
+	if l := len(strings.TrimSpace(m.Description)); l < 1 || len(m.Description) > 500 {
+		errs = append(errs, FieldError{Field: "description", Reason: ReasonBadFrontmatter})
+	}
+	if m.Version != "" {
+		mv, err := semver.NewVersion(m.Version)
+		switch {
+		case err != nil:
+			errs = append(errs, FieldError{Field: "version", Reason: ReasonBadFrontmatter})
+		case expectedVersion != "":
+			ev, everr := semver.NewVersion(expectedVersion)
+			if everr != nil || !mv.Equal(ev) {
+				errs = append(errs, FieldError{Field: "version", Reason: ReasonBadFrontmatter})
+			}
+		}
+	}
+	if len(m.Keywords) > 20 {
+		errs = append(errs, FieldError{Field: "keywords", Reason: ReasonBadFrontmatter})
+	}
+	return m, warnings, errs
 }
