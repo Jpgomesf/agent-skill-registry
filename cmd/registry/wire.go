@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 
+	"github.com/Jpgomesf/agent-skill-registry/internal/auth"
 	"github.com/Jpgomesf/agent-skill-registry/internal/blob"
 	"github.com/Jpgomesf/agent-skill-registry/internal/config"
 	"github.com/Jpgomesf/agent-skill-registry/internal/registry"
@@ -35,4 +36,10 @@ func newService(db *store.DB, bs blob.Store, m registry.Metrics, cfg config.Conf
 		Tx:       registry.NewTxRunner(db),
 		Metrics:  m,
 	})
+}
+
+// newAuthenticator builds the bearer-token Authenticator over the api-keys repo.
+// *store.APIKeyRepo satisfies auth.KeyStore structurally (GetByID + TouchLastUsed).
+func newAuthenticator(db *store.DB) *auth.Authenticator {
+	return auth.NewAuthenticator(store.NewAPIKeyRepo(db.Pool))
 }
