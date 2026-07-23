@@ -1,6 +1,7 @@
 package skillpack
 
 import (
+	"archive/tar"
 	"errors"
 	"io"
 	"path"
@@ -48,4 +49,17 @@ func safePath(name string) (string, bool) {
 		return "", false
 	}
 	return clean, true
+}
+
+// legacyRegularType is the historical regular-file typeflag ('\x00'). It is the
+// value of the now-deprecated tar.TypeRegA; archive/tar's Reader normalizes it
+// to TypeReg on read, but we accept it defensively. Referenced by value to keep
+// the guard clear of the SA1019 deprecation warning.
+const legacyRegularType byte = 0
+
+// isRegular reports whether a tar typeflag denotes a regular file. Everything
+// that is not a regular file or a directory (symlink, hardlink, char/block
+// device, fifo) is rejected by the caller with the "symlink" reason token.
+func isRegular(typeflag byte) bool {
+	return typeflag == tar.TypeReg || typeflag == legacyRegularType
 }

@@ -1,6 +1,7 @@
 package skillpack
 
 import (
+	"archive/tar"
 	"bytes"
 	"errors"
 	"io"
@@ -54,5 +55,21 @@ func TestSafePath(t *testing.T) {
 				t.Fatalf("safePath(%q) = %q, want %q", tt.in, got, tt.wantPath)
 			}
 		})
+	}
+}
+
+func TestIsRegular(t *testing.T) {
+	if !isRegular(tar.TypeReg) {
+		t.Error("TypeReg should be regular")
+	}
+	if !isRegular(legacyRegularType) {
+		t.Error("legacy regular typeflag (\\x00, formerly TypeRegA) should be regular")
+	}
+	for _, flag := range []byte{
+		tar.TypeSymlink, tar.TypeLink, tar.TypeChar, tar.TypeBlock, tar.TypeFifo,
+	} {
+		if isRegular(flag) {
+			t.Errorf("typeflag %q should not be regular", flag)
+		}
 	}
 }
