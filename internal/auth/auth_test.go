@@ -99,3 +99,28 @@ func TestHashAndVerify(t *testing.T) {
 		t.Fatal("length-mismatched inputs must not verify")
 	}
 }
+
+func TestGenerateKey(t *testing.T) {
+	plaintext, id, hash, err := GenerateKey()
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	if len(hash) != 32 {
+		t.Fatalf("hash length = %d, want 32", len(hash))
+	}
+	parsed, err := ParseKey(plaintext)
+	if err != nil {
+		t.Fatalf("generated key must parse: %v", err)
+	}
+	if parsed.ID != id {
+		t.Fatalf("parsed id %s != returned id %s", parsed.ID, id)
+	}
+	if !VerifyHash(hash, HashSecret(parsed.Secret)) {
+		t.Fatal("returned hash must match the plaintext secret")
+	}
+	// uniqueness sanity
+	p2, _, _, _ := GenerateKey()
+	if p2 == plaintext {
+		t.Fatal("two generated keys collided")
+	}
+}

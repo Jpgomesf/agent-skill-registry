@@ -4,8 +4,10 @@
 package auth
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/hex"
 	"errors"
 	"strings"
 
@@ -86,4 +88,21 @@ func HashSecret(secret string) []byte {
 // VerifyHash compares two hashes in constant time.
 func VerifyHash(stored, computed []byte) bool {
 	return subtle.ConstantTimeCompare(stored, computed) == 1
+}
+
+// GenerateKey mints a new key: it returns the one-time plaintext
+// "skr_live_<id>_<secret>", the public id, and the stored sha256(secret) hash.
+func GenerateKey() (plaintext, id string, hash []byte, err error) {
+	idBytes := make([]byte, 4)
+	if _, err = rand.Read(idBytes); err != nil {
+		return "", "", nil, err
+	}
+	secretBytes := make([]byte, 32)
+	if _, err = rand.Read(secretBytes); err != nil {
+		return "", "", nil, err
+	}
+	id = "key_" + hex.EncodeToString(idBytes)
+	secret := hex.EncodeToString(secretBytes)
+	plaintext = keyPrefix + id + "_" + secret
+	return plaintext, id, HashSecret(secret), nil
 }
