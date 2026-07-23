@@ -181,3 +181,85 @@ func TestOwnerRepoDuplicateNameConflict(t *testing.T) {
 		t.Fatalf("err = %v, want ErrConflict", err)
 	}
 }
+
+func TestAPIKeyRepoRoundTrip(t *testing.T) {
+	db := newTestDB(t)
+	ctx := context.Background()
+
+	owner, err := store.NewOwnerRepo(db.Pool).Create(ctx, "acme")
+	if err != nil {
+		t.Fatalf("owner create: %v", err)
+	}
+
+	keys := store.NewAPIKeyRepo(db.Pool)
+	in := store.APIKey{
+		ID:      "key_a1b2",
+		OwnerID: owner.ID,
+		KeyHash: []byte("hash-bytes-32"),
+		Name:    "ci",
+		Scopes:  []string{"reader", "publisher"},
+	}
+	if err := keys.Create(ctx, in); err != nil {
+		t.Fatalf("key create: %v", err)
+	}
+
+	got, err := keys.GetByID(ctx, "key_a1b2")
+	if err != nil {
+		t.Fatalf("get by id: %v", err)
+	}
+	if got.OwnerID != owner.ID {
+		t.Fatalf("owner id = %v, want %v", got.OwnerID, owner.ID)
+	}
+	if len(got.Scopes) != 2 || got.Scopes[0] != "reader" || got.Scopes[1] != "publisher" {
+		t.Fatalf("scopes = %v, want [reader publisher]", got.Scopes)
+	}
+	if got.LastUsedAt != nil || got.RevokedAt != nil {
+		t.Fatalf("last_used_at/revoked_at should be nil, got %v / %v", got.LastUsedAt, got.RevokedAt)
+	}
+
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	if err := keys.TouchLastUsed(ctx, "key_a1b2", now); err != nil {
+		t.Fatalf("touch: %v", err)
+	}
+	if err := keys.Revoke(ctx, "key_a1b2", now); err != nil {
+		t.Fatalf("revoke: %v", err)
+	}
+
+	got, err = keys.GetByID(ctx, "key_a1b2")
+	if err != nil {
+		t.Fatalf("get by id (2): %v", err)
+	}
+	if got.LastUsedAt == nil || !got.LastUsedAt.Equal(now) {
+		t.Fatalf("last_used_at = %v, want %v", got.LastUsedAt, now)
+	}
+	if got.RevokedAt == nil || !got.RevokedAt.Equal(now) {
+		t.Fatalf("revoked_at = %v, want %v", got.RevokedAt, now)
+	}
+}
+
+func TestAPIKeyRepoNotFound(t *testing.T) {
+	db := newTestDB(t)
+	_, err := store.NewAPIKeyRepo(db.Pool).GetByID(context.Background(), "key_missing")
+	if !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("err = %v, want ErrNotFound", err)
+	}
+}
+
+func TestAPIKeyRepoDuplicateHashConflict(t *testing.T) {
+	db := newTestDB(t)
+	ctx := context.Background()
+	owner, _ := store.NewOwnerRepo(db.Pool).Create(ctx, "acme")
+	keys := store.NewAPIKeyRepo(db.Pool)
+	base := store.APIKey{
+		ID: "key_a1b2", OwnerID: owner.ID, KeyHash: []byte("same-hash"),
+		Name: "ci", Scopes: []string{"reader"},
+	}
+	if err := keys.Create(ctx, base); err != nil {
+		t.Fatalf("first create: %v", err)
+	}
+	dup := base
+	dup.ID = "key_c3d4" // different id, same key_hash (UNIQUE)
+	if err := keys.Create(ctx, dup); !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("err = %v, want ErrConflict", err)
+	}
+}
