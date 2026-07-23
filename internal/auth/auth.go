@@ -4,6 +4,8 @@
 package auth
 
 import (
+	"crypto/sha256"
+	"crypto/subtle"
 	"errors"
 	"strings"
 
@@ -72,4 +74,16 @@ func ParseKey(bearer string) (ParsedKey, error) {
 		return ParsedKey{}, ErrMalformedKey
 	}
 	return ParsedKey{ID: parts[0] + "_" + parts[1], Secret: parts[2]}, nil
+}
+
+// HashSecret returns sha256(secret). sha256 (not bcrypt) is correct here: the
+// secret is 256-bit high-entropy random, so there is nothing to brute-force.
+func HashSecret(secret string) []byte {
+	sum := sha256.Sum256([]byte(secret))
+	return sum[:]
+}
+
+// VerifyHash compares two hashes in constant time.
+func VerifyHash(stored, computed []byte) bool {
+	return subtle.ConstantTimeCompare(stored, computed) == 1
 }

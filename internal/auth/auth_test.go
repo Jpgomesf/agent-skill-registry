@@ -82,3 +82,20 @@ func TestParseKey(t *testing.T) {
 		})
 	}
 }
+
+func TestHashAndVerify(t *testing.T) {
+	h1 := HashSecret("deadbeefcafe")
+	h2 := HashSecret("deadbeefcafe")
+	if len(h1) != 32 {
+		t.Fatalf("hash length = %d, want 32", len(h1))
+	}
+	if !VerifyHash(h1, h2) {
+		t.Fatal("identical secrets must verify")
+	}
+	if VerifyHash(h1, HashSecret("other")) {
+		t.Fatal("different secrets must not verify")
+	}
+	if VerifyHash([]byte("short"), h1) {
+		t.Fatal("length-mismatched inputs must not verify")
+	}
+}
