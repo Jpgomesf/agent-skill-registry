@@ -23,18 +23,6 @@ import (
 	"github.com/Jpgomesf/agent-skill-registry/internal/store"
 )
 
-// adminMux is the operational listener router. Day 01 exposes liveness only;
-// /readyz and /metrics arrive with the observability milestone.
-func adminMux() *http.ServeMux {
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("ok"))
-	})
-	return mux
-}
-
 // runServe is the `registry serve` entrypoint: load config, build the logger,
 // then run the full composition until SIGINT/SIGTERM.
 func runServe(ctx context.Context) error {
