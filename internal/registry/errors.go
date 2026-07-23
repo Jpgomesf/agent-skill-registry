@@ -1,6 +1,7 @@
 package registry
 
 import (
+	"fmt"
 	"net/http"
 
 	"github.com/Jpgomesf/agent-skill-registry/internal/skillpack"
@@ -57,3 +58,48 @@ type Error struct {
 func (e *Error) Error() string { return string(e.Code) + ": " + e.Detail }
 
 func (e *Error) Unwrap() error { return e.Err }
+
+// NotFoundPack builds a pack_not_found error for the named pack.
+func NotFoundPack(name string) *Error {
+	return &Error{Code: CodePackNotFound, Detail: fmt.Sprintf("pack %q not found", name)}
+}
+
+// NotFoundVersion builds a version_not_found error for name@version.
+func NotFoundVersion(name, version string) *Error {
+	return &Error{Code: CodeVersionNotFound, Detail: fmt.Sprintf("%s@%s not found", name, version)}
+}
+
+// NoMatch builds a no_matching_version error when no version satisfies constraint.
+func NoMatch(name, constraint string) *Error {
+	return &Error{Code: CodeNoMatchingVersion, Detail: fmt.Sprintf("no version of %s satisfies %q", name, constraint)}
+}
+
+// Conflict builds a version_conflict error for an already-published version.
+func Conflict(name, version string) *Error {
+	return &Error{Code: CodeVersionConflict, Detail: fmt.Sprintf("%s@%s is already published and versions are immutable", name, version)}
+}
+
+// Invalid builds an invalid_constraint error for an unparseable version/constraint.
+func Invalid(constraint string) *Error {
+	return &Error{Code: CodeInvalidConstraint, Detail: fmt.Sprintf("%q is not a valid version or constraint", constraint)}
+}
+
+// Unauthorized builds an unauthorized error with the given detail.
+func Unauthorized(detail string) *Error {
+	return &Error{Code: CodeUnauthorized, Detail: detail}
+}
+
+// Forbidden builds a forbidden error with the given detail.
+func Forbidden(detail string) *Error {
+	return &Error{Code: CodeForbidden, Detail: detail}
+}
+
+// Validation builds a validation_failed error carrying the per-field failures.
+func Validation(fields []skillpack.FieldError) *Error {
+	return &Error{Code: CodeValidationFailed, Detail: "the uploaded skill pack failed validation", Fields: fields}
+}
+
+// Internal wraps an unexpected cause as an internal error.
+func Internal(err error) *Error {
+	return &Error{Code: CodeInternal, Detail: "internal error", Err: err}
+}
