@@ -10,6 +10,11 @@ set -euo pipefail
 API_BASE="${API_BASE:-http://localhost:8080}"
 ADMIN_BASE="${ADMIN_BASE:-http://localhost:9090}"
 ADMIN_KEY="${ADMIN_KEY:-${ADMIN_KEY_BOOTSTRAP:-skr_live_admin_bootstrap}}"
+# When the registry runs in docker compose it presigns download URLs against the
+# in-network S3 host ("minio:9000"), which the host cannot resolve. Map it to the
+# published MinIO port so the demo can follow the 302 from the host. Set empty to
+# disable (e.g. against a deployment whose S3 host is publicly reachable).
+DOWNLOAD_RESOLVE="${DOWNLOAD_RESOLVE:-minio:9000:127.0.0.1}"
 PACK="web-scraper"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 EXAMPLE_DIR="$ROOT/examples/$PACK"
@@ -68,8 +73,12 @@ echo "resolved ^1.0.0 -> $RESOLVED"
 
 log "Downloading $PACK@$RESOLVED (302 -> presigned S3 GET)"
 DL="$WORK/downloaded.tar.gz"
-curl -fsSL "$API_BASE/v1/packs/$PACK/versions/$RESOLVED/download" \
-  -H "Authorization: Bearer $KEY" -o "$DL"
+DL_URL="$API_BASE/v1/packs/$PACK/versions/$RESOLVED/download"
+if [ -n "$DOWNLOAD_RESOLVE" ]; then
+  curl --resolve "$DOWNLOAD_RESOLVE" -fsSL "$DL_URL" -H "Authorization: Bearer $KEY" -o "$DL"
+else
+  curl -fsSL "$DL_URL" -H "Authorization: Bearer $KEY" -o "$DL"
+fi
 
 log "Verifying sha256 of downloaded bytes matches the published digest"
 PUBLISHED_DIGEST="$(curl -fsS "$API_BASE/v1/packs/$PACK/versions/$RESOLVED" \
