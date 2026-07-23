@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
@@ -21,8 +22,9 @@ import (
 
 // S3Store is the single Store implementation over aws-sdk-go-v2.
 type S3Store struct {
-	client *s3.Client
-	bucket string
+	client  *s3.Client
+	presign *s3.PresignClient
+	bucket  string
 }
 
 // NewS3Store builds an S3Store. A non-empty S3_ENDPOINT (MinIO/local) switches
@@ -49,8 +51,9 @@ func NewS3Store(ctx context.Context, cfg config.Config) (*S3Store, error) {
 		}
 	})
 	return &S3Store{
-		client: client,
-		bucket: cfg.S3Bucket,
+		client:  client,
+		presign: s3.NewPresignClient(client),
+		bucket:  cfg.S3Bucket,
 	}, nil
 }
 
@@ -105,6 +108,22 @@ func (s *S3Store) Put(ctx context.Context, digest string, size int64, r io.Reade
 		return PutResult{}, fmt.Errorf("blob: put %s: %w", digest, err)
 	}
 	return PutResult{Key: key, Deduped: false}, nil
+}
+
+// PresignGet returns a short-lived GET URL (ttl) with
+// response-content-type=application/gzip and
+// response-content-disposition=attachment; filename=<filename>.
+func (s *S3Store) PresignGet(ctx context.Context, digest, filename string, ttl time.Duration) (string, error) {
+	req, err := s.presign.PresignGetObject(ctx, &s3.GetObjectInput{
+		Bucket:                     aws.String(s.bucket),
+		Key:                        aws.String(Key(digest)),
+		ResponseContentType:        aws.String("application/gzip"),
+		ResponseContentDisposition: aws.String("attachment; filename=" + filename),
+	}, s3.WithPresignExpires(ttl))
+	if err != nil {
+		return "", fmt.Errorf("blob: presign %s: %w", digest, err)
+	}
+	return req.URL, nil
 }
 
 // checksumSHA256 converts a "sha256:<hex>" digest into the base64 form S3

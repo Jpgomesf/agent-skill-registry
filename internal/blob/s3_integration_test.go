@@ -7,7 +7,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"io"
+	"net/http"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -103,5 +106,44 @@ func TestS3StorePutAndDedup(t *testing.T) {
 	}
 	if !res2.Deduped {
 		t.Fatal("second Put of identical bytes should be deduped")
+	}
+}
+
+func TestS3StorePresignGetRoundTrip(t *testing.T) {
+	store, cleanup := newTestStore(t)
+	defer cleanup()
+	ctx := context.Background()
+	digest, size, body := putFixture(t)
+
+	if _, err := store.Put(ctx, digest, size, bytes.NewReader(body)); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+
+	url, err := store.PresignGet(ctx, digest, "web-scraper-1.0.0.tar.gz", 5*time.Minute)
+	if err != nil {
+		t.Fatalf("PresignGet: %v", err)
+	}
+
+	resp, err := http.Get(url) //nolint:gosec // presigned test URL
+	if err != nil {
+		t.Fatalf("GET presigned url: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+	if ct := resp.Header.Get("Content-Type"); ct != "application/gzip" {
+		t.Fatalf("Content-Type = %q, want application/gzip", ct)
+	}
+	if cd := resp.Header.Get("Content-Disposition"); cd != "attachment; filename=web-scraper-1.0.0.tar.gz" {
+		t.Fatalf("Content-Disposition = %q", cd)
+	}
+	got, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read body: %v", err)
+	}
+	sum := sha256.Sum256(got)
+	if "sha256:"+hex.EncodeToString(sum[:]) != digest {
+		t.Fatalf("downloaded bytes digest mismatch")
 	}
 }
