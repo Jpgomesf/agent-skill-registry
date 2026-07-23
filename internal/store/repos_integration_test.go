@@ -263,3 +263,101 @@ func TestAPIKeyRepoDuplicateHashConflict(t *testing.T) {
 		t.Fatalf("err = %v, want ErrConflict", err)
 	}
 }
+
+func TestPackRepoCreateGetUpdate(t *testing.T) {
+	db := newTestDB(t)
+	ctx := context.Background()
+	owner, err := store.NewOwnerRepo(db.Pool).Create(ctx, "acme")
+	if err != nil {
+		t.Fatalf("owner: %v", err)
+	}
+	packs := store.NewPackRepo(db.Pool)
+
+	created, err := packs.Create(ctx, "web-scraper", "scrape things", owner.ID)
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if created.Name != "web-scraper" || created.Description != "scrape things" {
+		t.Fatalf("unexpected pack: %+v", created)
+	}
+	if created.OwnerID != owner.ID {
+		t.Fatalf("owner id = %v, want %v", created.OwnerID, owner.ID)
+	}
+
+	if err := packs.UpdateDescription(ctx, created.ID, "scrape better"); err != nil {
+		t.Fatalf("update desc: %v", err)
+	}
+	got, err := packs.GetByName(ctx, "web-scraper")
+	if err != nil {
+		t.Fatalf("get by name: %v", err)
+	}
+	if got.Description != "scrape better" {
+		t.Fatalf("description = %q, want %q", got.Description, "scrape better")
+	}
+}
+
+func TestPackRepoGetByNameNotFound(t *testing.T) {
+	db := newTestDB(t)
+	_, err := store.NewPackRepo(db.Pool).GetByName(context.Background(), "nope")
+	if !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("err = %v, want ErrNotFound", err)
+	}
+}
+
+func TestPackRepoDuplicateNameConflict(t *testing.T) {
+	db := newTestDB(t)
+	ctx := context.Background()
+	owner, _ := store.NewOwnerRepo(db.Pool).Create(ctx, "acme")
+	packs := store.NewPackRepo(db.Pool)
+	if _, err := packs.Create(ctx, "dup", "", owner.ID); err != nil {
+		t.Fatalf("first create: %v", err)
+	}
+	if _, err := packs.Create(ctx, "dup", "", owner.ID); !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("err = %v, want ErrConflict on duplicate name", err)
+	}
+}
+
+func TestPackRepoListPaginatesByKeyset(t *testing.T) {
+	db := newTestDB(t)
+	ctx := context.Background()
+	owner, _ := store.NewOwnerRepo(db.Pool).Create(ctx, "acme")
+	packs := store.NewPackRepo(db.Pool)
+	for _, n := range []string{"alpha", "bravo", "charlie", "delta"} {
+		if _, err := packs.Create(ctx, n, "", owner.ID); err != nil {
+			t.Fatalf("seed %s: %v", n, err)
+		}
+	}
+
+	page1, err := packs.List(ctx, store.PageParams{Limit: 2}, "")
+	if err != nil {
+		t.Fatalf("page1: %v", err)
+	}
+	if len(page1) != 2 {
+		t.Fatalf("page1 len = %d, want 2", len(page1))
+	}
+	last := page1[len(page1)-1]
+	cursor := store.EncodeCursor(last.CreatedAt.UTC().Format(time.RFC3339Nano), last.ID)
+
+	page2, err := packs.List(ctx, store.PageParams{Limit: 2, Cursor: cursor}, "")
+	if err != nil {
+		t.Fatalf("page2: %v", err)
+	}
+	if len(page2) != 2 {
+		t.Fatalf("page2 len = %d, want 2", len(page2))
+	}
+	for _, a := range page1 {
+		for _, b := range page2 {
+			if a.ID == b.ID {
+				t.Fatalf("pack %q appeared on both pages", a.Name)
+			}
+		}
+	}
+
+	filtered, err := packs.List(ctx, store.PageParams{Limit: 50}, "har")
+	if err != nil {
+		t.Fatalf("filtered: %v", err)
+	}
+	if len(filtered) != 1 || filtered[0].Name != "charlie" {
+		t.Fatalf("q=har returned %+v, want [charlie]", filtered)
+	}
+}
