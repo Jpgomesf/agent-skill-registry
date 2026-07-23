@@ -238,6 +238,64 @@ func TestIntegrationConcurrentSameVersion(t *testing.T) {
 	}
 }
 
+func TestIntegrationConcurrentDifferentDigest(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	// Two DIFFERENT tarballs for the same (pack, version): different digests.
+	bodies := [2][]byte{
+		gzTar(t, skill("web-scraper")),
+		gzTar(t, map[string]string{
+			"SKILL.md": "---\nname: web-scraper\ndescription: Scrape structured data from web pages.\n---\n",
+			"x.txt":    "different bytes",
+		}),
+	}
+	var wg sync.WaitGroup
+	results := make([]registry.PublishResult, 2)
+	errs := make([]error, 2)
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			results[i], errs[i] = h.svc.Publish(ctx, registry.PublishRequest{Name: "web-scraper", Version: "3.0.0", Principal: h.principal, Body: bytes.NewReader(bodies[i])})
+		}(i)
+	}
+	wg.Wait()
+
+	// Exactly one publisher wins (Created=true); the loser gets a clean domain
+	// version_conflict — never a 500 or an aborted-transaction error.
+	var created, conflicts int
+	for i := 0; i < 2; i++ {
+		if errs[i] == nil {
+			if results[i].Created {
+				created++
+			} else {
+				t.Fatalf("goroutine %d: different bytes must never replay (Created=false, nil err)", i)
+			}
+			continue
+		}
+		var de *registry.Error
+		if !errors.As(errs[i], &de) {
+			t.Fatalf("goroutine %d: non-domain error (possible 500 / aborted tx): %v", i, errs[i])
+		}
+		if de.Code != registry.CodeVersionConflict {
+			t.Fatalf("goroutine %d: want version_conflict, got %s: %v", i, de.Code, errs[i])
+		}
+		conflicts++
+	}
+	if created != 1 || conflicts != 1 {
+		t.Fatalf("expected exactly one Created and one version_conflict, got created=%d conflicts=%d", created, conflicts)
+	}
+	// And exactly one version row persisted for (web-scraper, 3.0.0).
+	var rows int
+	if err := h.db.Pool.QueryRow(ctx,
+		"SELECT count(*) FROM versions v JOIN packs p ON p.id = v.pack_id WHERE p.name='web-scraper' AND v.version='3.0.0'").Scan(&rows); err != nil {
+		t.Fatal(err)
+	}
+	if rows != 1 {
+		t.Fatalf("expected exactly one persisted version row, got %d", rows)
+	}
+}
+
 func TestIntegrationConcurrentFirstPublishSameName(t *testing.T) {
 	h := newHarness(t)
 	ctx := context.Background()
