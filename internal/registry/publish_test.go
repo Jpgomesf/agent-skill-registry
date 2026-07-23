@@ -304,3 +304,56 @@ func TestPublishRecordsDedupMetric(t *testing.T) {
 		t.Fatalf("expected one dedup hit, got %d", rec.dedup)
 	}
 }
+
+func TestPublishIdempotentReplay(t *testing.T) {
+	packs, vers, blobs, bs := &wPacks{}, &wVersions{}, &wBlobs{}, &wBlobStore{}
+	s := newWriteService(pubCfg(), packs, vers, blobs, bs, nil)
+	// One stable principal: a same-owner republish is the idempotent-replay path
+	// (a different owner would be rejected by the ownership gate first).
+	p := pubPrincipal()
+	body := validTarball(t)
+	first, err := s.Publish(context.Background(), PublishRequest{Name: "web-scraper", Version: "1.0.0", Principal: p, Body: bytes.NewReader(body)})
+	if err != nil || !first.Created {
+		t.Fatalf("first publish: created=%v err=%v", first.Created, err)
+	}
+	second, err := s.Publish(context.Background(), PublishRequest{Name: "web-scraper", Version: "1.0.0", Principal: p, Body: bytes.NewReader(body)})
+	if err != nil {
+		t.Fatalf("replay err: %v", err)
+	}
+	if second.Created {
+		t.Fatal("expected idempotent replay (Created=false)")
+	}
+}
+
+func TestPublishConflictDifferentBytes(t *testing.T) {
+	packs, vers, blobs, bs := &wPacks{}, &wVersions{}, &wBlobs{}, &wBlobStore{}
+	s := newWriteService(pubCfg(), packs, vers, blobs, bs, nil)
+	// Same owner republishing DIFFERENT bytes to a pinned version → 409.
+	p := pubPrincipal()
+	if _, err := s.Publish(context.Background(), PublishRequest{Name: "web-scraper", Version: "1.0.0", Principal: p, Body: bytes.NewReader(validTarball(t))}); err != nil {
+		t.Fatal(err)
+	}
+	other := buildTarball(t, map[string]string{
+		"SKILL.md":  "---\nname: web-scraper\ndescription: Scrape structured data from web pages.\n---\n",
+		"extra.txt": "different",
+	})
+	_, err := s.Publish(context.Background(), PublishRequest{Name: "web-scraper", Version: "1.0.0", Principal: p, Body: bytes.NewReader(other)})
+	var de *Error
+	if !errors.As(err, &de) || de.Code != CodeVersionConflict {
+		t.Fatalf("want version_conflict, got %v", err)
+	}
+}
+
+func TestPublishLostFirstPublishRaceOtherOwner(t *testing.T) {
+	other := uuid.New()
+	packs := &wPacks{createErr: store.ErrConflict}
+	packs.onCreate = func() {
+		packs.byName = map[string]store.Pack{"web-scraper": {ID: uuid.New(), Name: "web-scraper", OwnerID: other}}
+	}
+	s := newWriteService(pubCfg(), packs, &wVersions{}, &wBlobs{}, &wBlobStore{}, nil)
+	_, err := s.Publish(context.Background(), PublishRequest{Name: "web-scraper", Version: "1.0.0", Principal: pubPrincipal(), Body: bytes.NewReader(validTarball(t))})
+	var de *Error
+	if !errors.As(err, &de) || de.Code != CodeForbidden {
+		t.Fatalf("want forbidden after lost race, got %v", err)
+	}
+}
