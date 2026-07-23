@@ -559,3 +559,61 @@ func TestVersionRepoListPagination(t *testing.T) {
 		t.Fatalf("page2 len = %d, want 1", len(page2))
 	}
 }
+
+func TestRunTxCommitsPublishTuple(t *testing.T) {
+	db := newTestDB(t)
+	ctx := context.Background()
+
+	// Seed owner + key + pack outside the tx (publish reuses these).
+	owner, _ := store.NewOwnerRepo(db.Pool).Create(ctx, "acme")
+	_ = store.NewAPIKeyRepo(db.Pool).Create(ctx, store.APIKey{
+		ID: "key_a1b2", OwnerID: owner.ID, KeyHash: []byte("h"),
+		Name: "ci", Scopes: []string{"publisher"},
+	})
+	pack, _ := store.NewPackRepo(db.Pool).Create(ctx, "web-scraper", "", owner.ID)
+
+	err := db.RunTx(ctx, func(ctx context.Context, tr store.TxRepos) error {
+		if err := tr.Blobs.Upsert(ctx, store.Blob{
+			Digest: "sha256:bbbb", SizeBytes: 10, S3Key: "skills/sha256/bb/bbbb.tar.gz",
+		}); err != nil {
+			return err
+		}
+		return tr.Versions.Insert(ctx, store.Version{
+			PackID: pack.ID, Version: "1.0.0", Major: 1, Minor: 0, Patch: 0,
+			BlobDigest: "sha256:bbbb", SizeBytes: 10,
+			Manifest: []byte(`{"name":"web-scraper","description":"x"}`),
+			Files:    []byte(`["SKILL.md"]`), PublishedBy: "key_a1b2",
+		})
+	})
+	if err != nil {
+		t.Fatalf("RunTx: %v", err)
+	}
+
+	if _, err := store.NewVersionRepo(db.Pool).GetByVersion(ctx, pack.ID, "1.0.0"); err != nil {
+		t.Fatalf("version not committed: %v", err)
+	}
+	if _, err := store.NewBlobRepo(db.Pool).Get(ctx, "sha256:bbbb"); err != nil {
+		t.Fatalf("blob not committed: %v", err)
+	}
+}
+
+func TestRunTxRollsBackOnError(t *testing.T) {
+	db := newTestDB(t)
+	ctx := context.Background()
+	owner, _ := store.NewOwnerRepo(db.Pool).Create(ctx, "acme")
+
+	sentinel := errors.New("boom")
+	err := db.RunTx(ctx, func(ctx context.Context, tr store.TxRepos) error {
+		if _, cerr := tr.Packs.Create(ctx, "rolled-back", "", owner.ID); cerr != nil {
+			return cerr
+		}
+		return sentinel // force rollback
+	})
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("RunTx err = %v, want sentinel", err)
+	}
+
+	if _, err := store.NewPackRepo(db.Pool).GetByName(ctx, "rolled-back"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("pack should have rolled back, got err = %v", err)
+	}
+}
