@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -99,6 +100,90 @@ func TestReadyzCachesBlobResult(t *testing.T) {
 	_ = doReq(t, h.HandleReadyz)
 	if got := atomic.LoadInt32(&blob.calls); got != 2 {
 		t.Fatalf("blob checked %d times, want 2 after TTL expiry", got)
+	}
+}
+
+// gateBlob signals when its probe starts and blocks until released (or ctx is
+// cancelled), simulating a slow/wedged blob store.
+type gateBlob struct {
+	started chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (b *gateBlob) HealthCheck(ctx context.Context) error {
+	b.once.Do(func() { close(b.started) })
+	select {
+	case <-b.release:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// TestReadyzProbeDoesNotHoldMutex proves the readiness probe does not hold h.mu
+// across the blob network call: while one probe is blocked in-flight, another
+// caller can still acquire the mutex. With the mutex held across the probe (the
+// pre-fix behaviour) this deadlocks and the test fails.
+func TestReadyzProbeDoesNotHoldMutex(t *testing.T) {
+	blob := &gateBlob{started: make(chan struct{}), release: make(chan struct{})}
+	h := newHealth(fakePinger{}, blob)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = doReq(t, h.HandleReadyz)
+	}()
+
+	<-blob.started // the probe is now in-flight
+
+	acquired := make(chan struct{})
+	go func() {
+		h.mu.Lock()
+		_ = h.blobDone
+		h.mu.Unlock()
+		close(acquired)
+	}()
+
+	select {
+	case <-acquired: // mutex free while the probe blocks — the fix works
+	case <-time.After(time.Second):
+		t.Fatal("h.mu held across blob probe: concurrent caller blocked")
+	}
+
+	close(blob.release)
+	<-done
+}
+
+// blockingBlob blocks until ctx is cancelled, simulating a wedged blob store
+// whose HeadBucket never returns on its own.
+type blockingBlob struct{ gate chan struct{} }
+
+func (b *blockingBlob) HealthCheck(ctx context.Context) error {
+	select {
+	case <-b.gate:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// TestReadyzBlobTimeoutFailsFast proves a blob probe that never returns on its
+// own is bounded by blobTimeout: readyz reports 503 promptly instead of hanging.
+func TestReadyzBlobTimeoutFailsFast(t *testing.T) {
+	blob := &blockingBlob{gate: make(chan struct{})} // never released
+	h := newHealth(fakePinger{}, blob)
+	h.blobTimeout = 30 * time.Millisecond
+
+	start := time.Now()
+	code := doReq(t, h.HandleReadyz)
+	elapsed := time.Since(start)
+
+	if code != http.StatusServiceUnavailable {
+		t.Fatalf("readyz=%d, want 503 on blob timeout", code)
+	}
+	if elapsed > time.Second {
+		t.Fatalf("readyz took %v; blob probe did not fail fast", elapsed)
 	}
 }
 

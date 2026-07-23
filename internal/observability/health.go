@@ -17,8 +17,9 @@ import (
 )
 
 const (
-	dbPingTimeout = 250 * time.Millisecond
-	blobCacheTTL  = 5 * time.Second
+	dbPingTimeout    = 250 * time.Millisecond
+	blobCacheTTL     = 5 * time.Second
+	blobCheckTimeout = 2 * time.Second
 )
 
 var errDraining = errors.New("shutting down")
@@ -38,9 +39,10 @@ type blobChecker interface {
 // Poll. The blob result is cached for blobCacheTTL so a burst of probes cannot
 // hammer the blob store.
 type Health struct {
-	db   pinger
-	blob blobChecker
-	now  func() time.Time
+	db          pinger
+	blob        blobChecker
+	now         func() time.Time
+	blobTimeout time.Duration
 
 	draining   atomic.Bool
 	readyGauge prometheus.Gauge
@@ -59,9 +61,10 @@ func NewHealth(db *store.DB, bs blob.Store) *Health {
 
 func newHealth(db pinger, bs blobChecker) *Health {
 	return &Health{
-		db:   db,
-		blob: bs,
-		now:  time.Now,
+		db:          db,
+		blob:        bs,
+		now:         time.Now,
+		blobTimeout: blobCheckTimeout,
 		readyGauge: prometheus.NewGauge(prometheus.GaugeOpts{
 			Name: "registry_ready",
 			Help: "1 when the readiness probe (DB ping + blob head) passes and not draining, else 0.",
@@ -105,15 +108,29 @@ func (h *Health) ready(ctx context.Context) error {
 }
 
 func (h *Health) checkBlob(ctx context.Context) error {
+	// Fast path: return a fresh cached result without probing. Only the cache
+	// read holds the mutex.
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	if h.blobDone && h.now().Sub(h.blobAt) < blobCacheTTL {
-		return h.blobErr
+		err := h.blobErr
+		h.mu.Unlock()
+		return err
 	}
-	err := h.blob.HealthCheck(ctx)
+	h.mu.Unlock()
+
+	// Probe with its own timeout and without holding the mutex, so a wedged blob
+	// store fails fast to unready and never blocks concurrent probes or the
+	// poller. On TTL expiry a few concurrent callers may each issue an
+	// (idempotent) probe; that is acceptable.
+	bctx, cancel := context.WithTimeout(ctx, h.blobTimeout)
+	defer cancel()
+	err := h.blob.HealthCheck(bctx)
+
+	h.mu.Lock()
 	h.blobAt = h.now()
 	h.blobErr = err
 	h.blobDone = true
+	h.mu.Unlock()
 	return err
 }
 
