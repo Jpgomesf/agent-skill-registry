@@ -9,6 +9,14 @@ import (
 	"github.com/Jpgomesf/agent-skill-registry/internal/config"
 )
 
+// Build info, overridden at link time via
+// -ldflags "-X main.version=... -X main.commit=...". Defaults keep `go run`
+// and unstamped builds honest.
+var (
+	version = "dev"
+	commit  = "none"
+)
+
 func main() {
 	if err := run(os.Args[1:], os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, "registry: "+err.Error())
