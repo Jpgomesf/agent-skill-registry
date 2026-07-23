@@ -3,6 +3,7 @@ package skillpack
 import (
 	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"errors"
 	"io"
 	"testing"
@@ -179,5 +180,196 @@ func TestParseManifest(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+var testLimits = Limits{MaxUncompressedBytes: 1 << 20, MaxTarballFiles: 100}
+
+type tarEntry struct {
+	name     string
+	typeflag byte
+	content  string
+	linkname string
+}
+
+// makeTarGz builds a gzip-compressed tar archive from the given entries.
+func makeTarGz(t *testing.T, entries []tarEntry) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	for _, e := range entries {
+		flag := e.typeflag
+		if flag == 0 {
+			flag = tar.TypeReg
+		}
+		hdr := &tar.Header{
+			Name:     e.name,
+			Typeflag: flag,
+			Mode:     0o644,
+			Size:     int64(len(e.content)),
+			Linkname: e.linkname,
+		}
+		if flag == tar.TypeDir {
+			hdr.Mode = 0o755
+		}
+		if err := tw.WriteHeader(hdr); err != nil {
+			t.Fatalf("write header %q: %v", e.name, err)
+		}
+		if len(e.content) > 0 {
+			if _, err := tw.Write([]byte(e.content)); err != nil {
+				t.Fatalf("write body %q: %v", e.name, err)
+			}
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatalf("close tar: %v", err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatalf("close gzip: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func validSkillMD(name string) string {
+	return "---\nname: " + name + "\ndescription: A valid pack\n---\n# " + name + "\n"
+}
+
+func firstReason(t *testing.T, err error) string {
+	t.Helper()
+	var ve *ValidationError
+	if !errors.As(err, &ve) {
+		t.Fatalf("err type = %T, want *ValidationError (%v)", err, err)
+	}
+	if len(ve.Errors) == 0 {
+		t.Fatal("ValidationError has no field errors")
+	}
+	return ve.Errors[0].Reason
+}
+
+func TestWalkTarballRejections(t *testing.T) {
+	tests := []struct {
+		name       string
+		body       []byte
+		wantReason string
+	}{
+		{"not gzip", []byte("this is not gzip"), ReasonNotGzip},
+		{
+			"path traversal",
+			makeTarGz(t, []tarEntry{{name: "../evil.sh", content: "x"}}),
+			ReasonPathTraversal,
+		},
+		{
+			"absolute path",
+			makeTarGz(t, []tarEntry{{name: "/etc/passwd", content: "x"}}),
+			ReasonPathTraversal,
+		},
+		{
+			"symlink",
+			makeTarGz(t, []tarEntry{
+				{name: "SKILL.md", content: validSkillMD("web-scraper")},
+				{name: "link", typeflag: tar.TypeSymlink, linkname: "/etc/passwd"},
+			}),
+			ReasonSymlink,
+		},
+		{
+			"missing SKILL.md",
+			makeTarGz(t, []tarEntry{{name: "README.md", content: "hi"}}),
+			ReasonMissingSkillMD,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, _, verr := walkTarball(bytes.NewReader(tt.body), testLimits)
+			if verr == nil {
+				t.Fatal("expected a validation error, got nil")
+			}
+			if got := firstReason(t, verr); got != tt.wantReason {
+				t.Fatalf("reason = %q, want %q", got, tt.wantReason)
+			}
+		})
+	}
+}
+
+func TestWalkTarballTooManyFiles(t *testing.T) {
+	limits := Limits{MaxUncompressedBytes: 1 << 20, MaxTarballFiles: 2}
+	body := makeTarGz(t, []tarEntry{
+		{name: "SKILL.md", content: validSkillMD("web-scraper")},
+		{name: "a.txt", content: "a"},
+		{name: "b.txt", content: "b"},
+	})
+	_, _, verr := walkTarball(bytes.NewReader(body), limits)
+	if verr == nil || verr.Errors[0].Reason != ReasonTooManyFiles {
+		t.Fatalf("verr = %v, want too_many_files", verr)
+	}
+}
+
+func TestWalkTarballTooLarge(t *testing.T) {
+	limits := Limits{MaxUncompressedBytes: 64, MaxTarballFiles: 100}
+	body := makeTarGz(t, []tarEntry{
+		{name: "SKILL.md", content: validSkillMD("web-scraper")},
+		{name: "big.txt", content: string(bytes.Repeat([]byte("x"), 4096))},
+	})
+	_, _, verr := walkTarball(bytes.NewReader(body), limits)
+	if verr == nil || verr.Errors[0].Reason != ReasonTooLarge {
+		t.Fatalf("verr = %v, want too_large", verr)
+	}
+}
+
+func TestWalkTarballHappyFilesSorted(t *testing.T) {
+	body := makeTarGz(t, []tarEntry{
+		{name: "scripts/", typeflag: tar.TypeDir},
+		{name: "scripts/scrape.py", content: "print(1)"},
+		{name: "SKILL.md", content: validSkillMD("web-scraper")},
+	})
+	files, skillMD, verr := walkTarball(bytes.NewReader(body), testLimits)
+	if verr != nil {
+		t.Fatalf("unexpected verr: %v", verr)
+	}
+	want := []string{"SKILL.md", "scripts/scrape.py"}
+	if len(files) != len(want) || files[0] != want[0] || files[1] != want[1] {
+		t.Fatalf("files = %v, want %v", files, want)
+	}
+	if len(skillMD) == 0 {
+		t.Fatal("skillMD content not captured")
+	}
+}
+
+func TestValidateHappyPath(t *testing.T) {
+	body := makeTarGz(t, []tarEntry{
+		{name: "SKILL.md", content: "---\nname: web-scraper\ndescription: Scrape data\n" +
+			"version: 1.2.0\nauthor: joao\n---\n# web-scraper\n"},
+		{name: "scripts/scrape.py", content: "print(1)"},
+	})
+	res, err := Validate(bytes.NewReader(body), "web-scraper", "1.2.0", testLimits)
+	if err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	if res.Manifest.Name != "web-scraper" || res.Manifest.Description != "Scrape data" {
+		t.Fatalf("manifest = %+v", res.Manifest)
+	}
+	wantFiles := []string{"SKILL.md", "scripts/scrape.py"}
+	if len(res.Files) != 2 || res.Files[0] != wantFiles[0] || res.Files[1] != wantFiles[1] {
+		t.Fatalf("files = %v, want %v", res.Files, wantFiles)
+	}
+	if len(res.Warnings) != 1 || res.Warnings[0] != "unknown frontmatter key: author" {
+		t.Fatalf("warnings = %v", res.Warnings)
+	}
+}
+
+func TestValidateFrontmatterFailurePropagates(t *testing.T) {
+	body := makeTarGz(t, []tarEntry{
+		{name: "SKILL.md", content: validSkillMD("wrong-name")},
+	})
+	_, err := Validate(bytes.NewReader(body), "web-scraper", "", testLimits)
+	if got := firstReason(t, err); got != ReasonBadFrontmatter {
+		t.Fatalf("reason = %q, want bad_frontmatter", got)
+	}
+}
+
+func TestValidateArchiveFailureSkipsManifest(t *testing.T) {
+	_, err := Validate(bytes.NewReader([]byte("nope")), "web-scraper", "", testLimits)
+	if got := firstReason(t, err); got != ReasonNotGzip {
+		t.Fatalf("reason = %q, want not_gzip", got)
 	}
 }

@@ -2,6 +2,7 @@ package skillpack
 
 import (
 	"archive/tar"
+	"compress/gzip"
 	"errors"
 	"io"
 	"path"
@@ -14,6 +15,11 @@ import (
 
 // errTooLarge trips once cumulative decompressed bytes exceed the cap.
 var errTooLarge = errors.New("skillpack: uncompressed size exceeds limit")
+
+// validationErr builds a single-field *ValidationError.
+func validationErr(field, reason string) *ValidationError {
+	return &ValidationError{Errors: []FieldError{{Field: field, Reason: reason}}}
+}
 
 // limitedReader counts decompressed bytes flowing through it and fails as soon
 // as the running total exceeds max. Wrapping the gzip stream (not each entry)
@@ -140,4 +146,89 @@ func parseManifest(data []byte, packName, expectedVersion string) (Manifest, []s
 		errs = append(errs, FieldError{Field: "keywords", Reason: ReasonBadFrontmatter})
 	}
 	return m, warnings, errs
+}
+
+// walkTarball streams the gzip tarball through the safety guards, returning the
+// sorted regular-file list and the raw SKILL.md bytes. Any guard failure yields
+// a *ValidationError with a single field error (streaming cannot continue).
+func walkTarball(r io.Reader, limits Limits) ([]string, []byte, *ValidationError) {
+	gz, err := gzip.NewReader(r)
+	if err != nil {
+		return nil, nil, validationErr("archive", ReasonNotGzip)
+	}
+	defer func() { _ = gz.Close() }()
+
+	lr := &limitedReader{r: gz, max: limits.MaxUncompressedBytes}
+	tr := tar.NewReader(lr)
+
+	var files []string
+	var skillMD []byte
+	count := 0
+
+	for {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			if errors.Is(err, errTooLarge) {
+				return nil, nil, validationErr("archive", ReasonTooLarge)
+			}
+			return nil, nil, validationErr("archive", ReasonNotGzip)
+		}
+
+		count++
+		if count > limits.MaxTarballFiles {
+			return nil, nil, validationErr("archive", ReasonTooManyFiles)
+		}
+
+		clean, ok := safePath(hdr.Name)
+		if !ok {
+			return nil, nil, validationErr(hdr.Name, ReasonPathTraversal)
+		}
+		if hdr.Typeflag == tar.TypeDir {
+			continue
+		}
+		if !isRegular(hdr.Typeflag) {
+			return nil, nil, validationErr(hdr.Name, ReasonSymlink)
+		}
+
+		if clean == "SKILL.md" {
+			data, err := io.ReadAll(tr)
+			if err != nil {
+				if errors.Is(err, errTooLarge) {
+					return nil, nil, validationErr("archive", ReasonTooLarge)
+				}
+				return nil, nil, validationErr("archive", ReasonNotGzip)
+			}
+			skillMD = data
+		} else if _, err := io.Copy(io.Discard, tr); err != nil {
+			if errors.Is(err, errTooLarge) {
+				return nil, nil, validationErr("archive", ReasonTooLarge)
+			}
+			return nil, nil, validationErr("archive", ReasonNotGzip)
+		}
+		files = append(files, clean)
+	}
+
+	if skillMD == nil {
+		return nil, nil, validationErr("SKILL.md", ReasonMissingSkillMD)
+	}
+	sort.Strings(files)
+	return files, skillMD, nil
+}
+
+// Validate streams a gzip tarball through the archive-safety guards and parses
+// SKILL.md. r is the spooled gzip copy; packName and expectedVersion come from
+// the request. Returns a *ValidationError (=> HTTP 422) on any failure.
+func Validate(r io.Reader, packName, expectedVersion string, limits Limits) (ValidateResult, error) {
+	files, skillMD, verr := walkTarball(r, limits)
+	if verr != nil {
+		return ValidateResult{}, verr
+	}
+	manifest, warnings, ferrs := parseManifest(skillMD, packName, expectedVersion)
+	if len(ferrs) > 0 {
+		return ValidateResult{}, &ValidationError{Errors: ferrs}
+	}
+	return ValidateResult{Manifest: manifest, Files: files, Warnings: warnings}, nil
 }
