@@ -3,7 +3,10 @@
 package blob
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -62,5 +65,43 @@ func TestS3StoreHead(t *testing.T) {
 	}
 	if exists {
 		t.Fatal("Head reported existing for absent object")
+	}
+}
+
+func putFixture(t *testing.T) (digest string, size int64, body []byte) {
+	t.Helper()
+	body = []byte("hello skill pack")
+	sum := sha256.Sum256(body)
+	return "sha256:" + hex.EncodeToString(sum[:]), int64(len(body)), body
+}
+
+func TestS3StorePutAndDedup(t *testing.T) {
+	store, cleanup := newTestStore(t)
+	defer cleanup()
+	ctx := context.Background()
+	digest, size, body := putFixture(t)
+
+	res, err := store.Put(ctx, digest, size, bytes.NewReader(body))
+	if err != nil {
+		t.Fatalf("first Put: %v", err)
+	}
+	if res.Deduped {
+		t.Fatal("first Put should not be deduped")
+	}
+	if res.Key != Key(digest) {
+		t.Fatalf("Put key = %q, want %q", res.Key, Key(digest))
+	}
+
+	exists, err := store.Head(ctx, digest)
+	if err != nil || !exists {
+		t.Fatalf("Head after Put: exists=%v err=%v", exists, err)
+	}
+
+	res2, err := store.Put(ctx, digest, size, bytes.NewReader(body))
+	if err != nil {
+		t.Fatalf("second Put: %v", err)
+	}
+	if !res2.Deduped {
+		t.Fatal("second Put of identical bytes should be deduped")
 	}
 }

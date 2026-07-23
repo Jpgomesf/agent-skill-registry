@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -74,6 +75,36 @@ func (s *S3Store) Head(ctx context.Context, digest string) (bool, error) {
 		}
 	}
 	return false, fmt.Errorf("blob: head %s: %w", digest, err)
+}
+
+// Put writes r under the content-addressed key for digest. Head-then-Put:
+// an existing key is skipped (Deduped=true). size is the exact byte length;
+// ChecksumSHA256 is set so S3 rejects a corrupted upload at write time.
+func (s *S3Store) Put(ctx context.Context, digest string, size int64, r io.Reader) (PutResult, error) {
+	key := Key(digest)
+	exists, err := s.Head(ctx, digest)
+	if err != nil {
+		return PutResult{}, err
+	}
+	if exists {
+		return PutResult{Key: key, Deduped: true}, nil
+	}
+	checksum, err := checksumSHA256(digest)
+	if err != nil {
+		return PutResult{}, err
+	}
+	_, err = s.client.PutObject(ctx, &s3.PutObjectInput{
+		Bucket:         aws.String(s.bucket),
+		Key:            aws.String(key),
+		Body:           r,
+		ContentLength:  aws.Int64(size),
+		ContentType:    aws.String("application/gzip"),
+		ChecksumSHA256: aws.String(checksum),
+	})
+	if err != nil {
+		return PutResult{}, fmt.Errorf("blob: put %s: %w", digest, err)
+	}
+	return PutResult{Key: key, Deduped: false}, nil
 }
 
 // checksumSHA256 converts a "sha256:<hex>" digest into the base64 form S3
