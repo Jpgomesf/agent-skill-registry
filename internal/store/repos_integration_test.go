@@ -5,6 +5,8 @@ package store_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"reflect"
 	"testing"
 	"time"
 
@@ -525,6 +527,39 @@ func TestVersionRepoListForResolveExcludesYanked(t *testing.T) {
 	}
 	if !cands[len(cands)-1].IsPrerelease {
 		t.Fatal("expected the prerelease last")
+	}
+}
+
+func TestVersionRepoListForResolveOrdersByPatchDesc(t *testing.T) {
+	db := newTestDB(t)
+	ctx := context.Background()
+	packID, digest, keyID := seedVersionDeps(t, db)
+	vers := store.NewVersionRepo(db.Pool)
+
+	// Same major/minor, differing ONLY in patch — exercises the patch DESC arm
+	// of idx_versions_resolve. Seeded out of order so ordering is real, not
+	// insertion order.
+	for _, pat := range []int{1, 3, 0} {
+		if err := vers.Insert(ctx, mkVersion(packID, digest, keyID,
+			fmt.Sprintf("1.2.%d", pat), 1, 2, pat, "")); err != nil {
+			t.Fatalf("insert patch %d: %v", pat, err)
+		}
+	}
+
+	cands, err := vers.ListForResolve(ctx, packID)
+	if err != nil {
+		t.Fatalf("list for resolve: %v", err)
+	}
+	gotPatches := make([]int, len(cands))
+	for i, c := range cands {
+		gotPatches[i] = c.Patch
+	}
+	wantPatches := []int{3, 1, 0} // highest patch first
+	if !reflect.DeepEqual(gotPatches, wantPatches) {
+		t.Fatalf("patch order = %v, want %v (patch DESC)", gotPatches, wantPatches)
+	}
+	if cands[0].Version != "1.2.3" {
+		t.Fatalf("highest candidate = %q, want 1.2.3", cands[0].Version)
 	}
 }
 
