@@ -75,3 +75,63 @@ func (s *Service) GetPack(ctx context.Context, name string) (PackView, error) {
 		CreatedAt:     pack.CreatedAt,
 	}, nil
 }
+
+// clampLimit applies the default (50) and hard cap (100) from the spec.
+func clampLimit(n int) int {
+	const (
+		defaultPageLimit = 50
+		maxPageLimit     = 100
+	)
+	if n <= 0 {
+		return defaultPageLimit
+	}
+	if n > maxPageLimit {
+		return maxPageLimit
+	}
+	return n
+}
+
+// ListPacksRequest is the input to ListPacks.
+type ListPacksRequest struct {
+	Limit  int
+	Cursor string
+	Query  string
+}
+
+// ListPacksResult is a keyset page of packs.
+type ListPacksResult struct {
+	Items      []PackView `json:"items"`
+	NextCursor *string    `json:"next_cursor"`
+}
+
+// ListPacks returns a keyset page of packs, each with its computed latest.
+// The store's EncodeCursor takes a string sort key, so the ordering timestamp
+// is formatted as RFC3339Nano; the store's List SQL parses it back.
+func (s *Service) ListPacks(ctx context.Context, req ListPacksRequest) (ListPacksResult, error) {
+	limit := clampLimit(req.Limit)
+	rows, err := s.packs.List(ctx, store.PageParams{Limit: limit + 1, Cursor: req.Cursor}, req.Query)
+	if err != nil {
+		return ListPacksResult{}, Internal(err)
+	}
+	var next *string
+	if len(rows) > limit {
+		last := rows[limit-1]
+		cur := store.EncodeCursor(last.CreatedAt.Format(time.RFC3339Nano), last.ID)
+		next = &cur
+		rows = rows[:limit]
+	}
+	items := make([]PackView, 0, len(rows))
+	for _, p := range rows {
+		latest, err := s.latestFor(ctx, p.ID)
+		if err != nil {
+			return ListPacksResult{}, Internal(err)
+		}
+		items = append(items, PackView{
+			Name:          p.Name,
+			Description:   p.Description,
+			LatestVersion: latest,
+			CreatedAt:     p.CreatedAt,
+		})
+	}
+	return ListPacksResult{Items: items, NextCursor: next}, nil
+}

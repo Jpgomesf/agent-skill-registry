@@ -52,7 +52,6 @@ func TestGetVersion(t *testing.T) {
 	if !errors.As(err, &de) || de.Code != CodeVersionNotFound {
 		t.Fatalf("want version_not_found, got %v", err)
 	}
-	_ = time.Now
 }
 
 func TestGetPack(t *testing.T) {
@@ -95,4 +94,36 @@ func TestGetPack(t *testing.T) {
 			t.Fatalf("want pack_not_found, got %v", err)
 		}
 	})
+}
+
+func TestListPacks(t *testing.T) {
+	id1, id2 := uuid.New(), uuid.New()
+	p1 := store.Pack{ID: id1, Name: "aaa", CreatedAt: time.Unix(1, 0)}
+	p2 := store.Pack{ID: id2, Name: "bbb", CreatedAt: time.Unix(2, 0)}
+	s := &Service{
+		packs: &fakePackRepo{list: []store.Pack{p1, p2}},
+		versions: &fakeVersionRepo{forResolve: map[uuid.UUID][]store.Version{
+			id1: mkVersions("1.0.0"),
+			id2: nil,
+		}},
+	}
+	// Limit 1 -> service requests limit+1=2 rows, fake returns 2, service trims to 1 and sets a cursor.
+	got, err := s.ListPacks(context.Background(), ListPacksRequest{Limit: 1})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(got.Items) != 1 || got.Items[0].Name != "aaa" {
+		t.Fatalf("items = %+v", got.Items)
+	}
+	if got.Items[0].LatestVersion == nil || *got.Items[0].LatestVersion != "1.0.0" {
+		t.Fatalf("latest = %v", got.Items[0].LatestVersion)
+	}
+	if got.NextCursor == nil {
+		t.Fatal("want a next_cursor when more rows exist")
+	}
+	// No overflow -> no cursor.
+	got2, _ := s.ListPacks(context.Background(), ListPacksRequest{Limit: 50})
+	if got2.NextCursor != nil {
+		t.Fatalf("want nil next_cursor, got %v", *got2.NextCursor)
+	}
 }
