@@ -237,7 +237,7 @@ func TestEndToEndPublishResolveDownload(t *testing.T) {
 			t.Fatalf("publish %s: %v", ver, err)
 		}
 		body, _ := io.ReadAll(resp.Body)
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
 			t.Fatalf("publish %s: status %d, body %s", ver, resp.StatusCode, body)
 		}
@@ -265,7 +265,7 @@ func TestEndToEndPublishResolveDownload(t *testing.T) {
 	if err := json.NewDecoder(resp.Body).Decode(&resolved); err != nil {
 		t.Fatalf("decode resolve: %v", err)
 	}
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	if resolved.Resolved != "1.1.0" {
 		t.Fatalf("resolve ^1.0.0 = %q, want 1.1.0", resolved.Resolved)
 	}
@@ -281,7 +281,7 @@ func TestEndToEndPublishResolveDownload(t *testing.T) {
 	if err := json.NewDecoder(resp.Body).Decode(&vv); err != nil {
 		t.Fatalf("decode version: %v", err)
 	}
-	resp.Body.Close()
+	_ = resp.Body.Close()
 
 	// Download (follows the 302 to the presigned MinIO GET) and verify sha256.
 	dlResp, err := authGet(srv.URL + "/v1/packs/web-scraper/versions/1.1.0/download")
@@ -289,7 +289,7 @@ func TestEndToEndPublishResolveDownload(t *testing.T) {
 		t.Fatalf("download: %v", err)
 	}
 	downloaded, err := io.ReadAll(dlResp.Body)
-	dlResp.Body.Close()
+	_ = dlResp.Body.Close()
 	if err != nil {
 		t.Fatalf("read download: %v", err)
 	}
