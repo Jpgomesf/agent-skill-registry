@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -11,6 +12,8 @@ import (
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	smithy "github.com/aws/smithy-go"
 
 	"github.com/Jpgomesf/agent-skill-registry/internal/config"
 )
@@ -48,6 +51,29 @@ func NewS3Store(ctx context.Context, cfg config.Config) (*S3Store, error) {
 		client: client,
 		bucket: cfg.S3Bucket,
 	}, nil
+}
+
+// Head reports whether the object for digest exists (dedup check).
+func (s *S3Store) Head(ctx context.Context, digest string) (bool, error) {
+	_, err := s.client.HeadObject(ctx, &s3.HeadObjectInput{
+		Bucket: aws.String(s.bucket),
+		Key:    aws.String(Key(digest)),
+	})
+	if err == nil {
+		return true, nil
+	}
+	var notFound *types.NotFound
+	if errors.As(err, &notFound) {
+		return false, nil
+	}
+	var apiErr smithy.APIError
+	if errors.As(err, &apiErr) {
+		switch apiErr.ErrorCode() {
+		case "NotFound", "NoSuchKey":
+			return false, nil
+		}
+	}
+	return false, fmt.Errorf("blob: head %s: %w", digest, err)
 }
 
 // checksumSHA256 converts a "sha256:<hex>" digest into the base64 form S3
