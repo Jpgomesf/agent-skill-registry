@@ -66,3 +66,17 @@ openapi-lint:
 ## openapi-test: enforce the served contract against the canonical route table
 openapi-test:
 	go test ./test/openapi/...
+
+.PHONY: cover-gate
+
+COVER_MIN ?= 70
+
+## cover-gate: fail if unit coverage on the core packages drops below COVER_MIN%
+cover-gate:
+	@set -e; for pkg in internal/registry internal/skillpack internal/api; do \
+	  out=$$(echo $$pkg | tr / _); \
+	  go test -race -covermode=atomic -coverprofile=cover_$$out.out ./$$pkg/...; \
+	  pct=$$(go tool cover -func=cover_$$out.out | awk '/^total:/ {gsub(/%/,"",$$3); print $$3}'); \
+	  echo "$$pkg: $$pct% (min $(COVER_MIN)%)"; \
+	  awk "BEGIN{ if ($$pct+0 < $(COVER_MIN)+0) { print \"  FAIL: $$pkg below $(COVER_MIN)%\"; exit 1 } }"; \
+	done
