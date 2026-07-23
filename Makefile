@@ -56,3 +56,13 @@ KUBECONFORM_SCHEMAS := -schema-location default \
 k8s-validate:
 	kustomize build deploy/k8s/base           | kubeconform -strict -summary $(KUBECONFORM_SCHEMAS)
 	kustomize build deploy/k8s/overlays/local | kubeconform -strict -summary $(KUBECONFORM_SCHEMAS)
+
+.PHONY: openapi-lint openapi-test
+
+## openapi-lint: lint the served OpenAPI document (fails on errors)
+openapi-lint:
+	vacuum lint -d -e internal/api/openapi.yaml
+
+## openapi-test: enforce the served contract against the canonical route table
+openapi-test:
+	go test ./test/openapi/...
