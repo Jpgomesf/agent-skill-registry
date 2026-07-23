@@ -155,3 +155,31 @@ func TestListVersions(t *testing.T) {
 		t.Fatalf("want pack_not_found, got %v", err)
 	}
 }
+
+func TestGetDownload(t *testing.T) {
+	pack := store.Pack{ID: uuid.New(), Name: "web-scraper"}
+	reason := "cve-2026"
+	v := store.Version{PackID: pack.ID, Version: "1.2.0", BlobDigest: "sha256:abc", Yanked: true, YankedReason: &reason}
+	s := &Service{
+		packs:    &fakePackRepo{byName: map[string]store.Pack{pack.Name: pack}},
+		versions: &fakeVersionRepo{byVersion: map[string]store.Version{vkey(pack.ID, "1.2.0"): v}},
+		blob:     &fakeBlob{url: "https://minio.local/presigned"},
+		cfg:      Config{PresignTTL: 5 * time.Minute},
+	}
+	got, err := s.GetDownload(context.Background(), "web-scraper", "1.2.0")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got.URL != "https://minio.local/presigned" {
+		t.Fatalf("url = %s", got.URL)
+	}
+	if !got.Yanked || got.YankReason != "cve-2026" {
+		t.Fatalf("yank state = %v %q", got.Yanked, got.YankReason)
+	}
+
+	_, err = s.GetDownload(context.Background(), "web-scraper", "9.9.9")
+	var de *Error
+	if !errors.As(err, &de) || de.Code != CodeVersionNotFound {
+		t.Fatalf("want version_not_found, got %v", err)
+	}
+}

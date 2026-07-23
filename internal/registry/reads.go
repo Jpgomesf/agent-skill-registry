@@ -3,6 +3,7 @@ package registry
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/google/uuid"
@@ -177,4 +178,55 @@ func (s *Service) ListVersions(ctx context.Context, req ListVersionsRequest) (Li
 		items = append(items, s.view(req.Name, v))
 	}
 	return ListVersionsResult{Items: items, NextCursor: next}, nil
+}
+
+// downloadFilename is the attachment name presented to the client.
+func downloadFilename(name, version string) string {
+	return fmt.Sprintf("%s-%s.tar.gz", name, version)
+}
+
+// DownloadResult carries the presigned URL plus the yank state for the 302 handler.
+type DownloadResult struct {
+	URL        string
+	Yanked     bool
+	YankReason string
+}
+
+// GetDownload returns a short-lived presigned GET URL for an exact version.
+// Yanked versions remain downloadable by exact coordinate (lockfiles keep
+// working); the caller surfaces the yank state as a Warning header.
+func (s *Service) GetDownload(ctx context.Context, name, version string) (DownloadResult, error) {
+	ctx, span := tracer.Start(ctx, "registry.GetDownload")
+	defer span.End()
+
+	pack, err := s.packs.GetByName(ctx, name)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			s.mx().IncDownload("not_found")
+			return DownloadResult{}, NotFoundPack(name)
+		}
+		return DownloadResult{}, Internal(err)
+	}
+	v, err := s.versions.GetByVersion(ctx, pack.ID, version)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			s.mx().IncDownload("not_found")
+			return DownloadResult{}, NotFoundVersion(name, version)
+		}
+		return DownloadResult{}, Internal(err)
+	}
+	url, err := s.blob.PresignGet(ctx, v.BlobDigest, downloadFilename(name, version), s.cfg.PresignTTL)
+	if err != nil {
+		return DownloadResult{}, Internal(err)
+	}
+	res := DownloadResult{URL: url, Yanked: v.Yanked}
+	if v.YankedReason != nil {
+		res.YankReason = *v.YankedReason
+	}
+	if v.Yanked {
+		s.mx().IncDownload("yanked")
+	} else {
+		s.mx().IncDownload("redirect")
+	}
+	return res, nil
 }
