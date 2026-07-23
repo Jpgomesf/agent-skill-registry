@@ -117,6 +117,32 @@ func (h *Health) checkBlob(ctx context.Context) error {
 	return err
 }
 
+// Poll runs the readiness probe every interval until ctx is cancelled, mirroring
+// the pass/fail result into the registry_ready gauge. On ctx cancellation it sets
+// the gauge to 0 and returns.
+func (h *Health) Poll(ctx context.Context, interval time.Duration) {
+	tick := time.NewTicker(interval)
+	defer tick.Stop()
+	h.setReady(h.ready(ctx) == nil)
+	for {
+		select {
+		case <-ctx.Done():
+			h.setReady(false)
+			return
+		case <-tick.C:
+			h.setReady(h.ready(ctx) == nil)
+		}
+	}
+}
+
+func (h *Health) setReady(ok bool) {
+	if ok {
+		h.readyGauge.Set(1)
+		return
+	}
+	h.readyGauge.Set(0)
+}
+
 func writeJSON(w http.ResponseWriter, status int, body any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)

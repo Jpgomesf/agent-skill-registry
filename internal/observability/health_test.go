@@ -9,6 +9,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/prometheus/client_golang/prometheus/testutil"
 )
 
 type fakePinger struct{ err error }
@@ -97,5 +99,43 @@ func TestReadyzCachesBlobResult(t *testing.T) {
 	_ = doReq(t, h.HandleReadyz)
 	if got := atomic.LoadInt32(&blob.calls); got != 2 {
 		t.Fatalf("blob checked %d times, want 2 after TTL expiry", got)
+	}
+}
+
+func TestPollSetsGaugeReadyWhenHealthy(t *testing.T) {
+	h := newHealth(fakePinger{}, &countingBlob{})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go h.Poll(ctx, 5*time.Millisecond)
+
+	deadline := time.After(time.Second)
+	for {
+		if testutil.ToFloat64(h.readyGauge) == 1 {
+			return
+		}
+		select {
+		case <-deadline:
+			t.Fatal("gauge never reached 1")
+		case <-time.After(2 * time.Millisecond):
+		}
+	}
+}
+
+func TestPollSetsGaugeNotReadyWhenDBDown(t *testing.T) {
+	h := newHealth(fakePinger{err: errors.New("db down")}, &countingBlob{})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go h.Poll(ctx, 5*time.Millisecond)
+
+	deadline := time.After(time.Second)
+	for {
+		if testutil.ToFloat64(h.readyGauge) == 0 {
+			return
+		}
+		select {
+		case <-deadline:
+			t.Fatal("gauge never dropped to 0")
+		case <-time.After(2 * time.Millisecond):
+		}
 	}
 }
