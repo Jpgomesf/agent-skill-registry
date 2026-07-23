@@ -2,7 +2,6 @@ package registry
 
 import (
 	"fmt"
-	"net/http"
 
 	"github.com/Jpgomesf/agent-skill-registry/internal/skillpack"
 )
@@ -25,25 +24,28 @@ const (
 	CodeInternal          Code = "internal"
 )
 
-// HTTPStatus maps a Code to its HTTP status (single source of truth for the mapper).
+// HTTPStatus maps a Code to its HTTP status (single source of truth for the
+// mapper). Numeric literals are used deliberately so the domain layer carries no
+// net/http import; each value equals its named net/http constant (asserted in
+// errors_test.go against http.StatusX).
 func (c Code) HTTPStatus() int {
 	switch c {
 	case CodePackNotFound, CodeVersionNotFound, CodeNoMatchingVersion:
-		return http.StatusNotFound
+		return 404 // http.StatusNotFound
 	case CodeVersionConflict:
-		return http.StatusConflict
+		return 409 // http.StatusConflict
 	case CodeValidationFailed:
-		return http.StatusUnprocessableEntity
+		return 422 // http.StatusUnprocessableEntity
 	case CodeInvalidConstraint:
-		return http.StatusBadRequest
+		return 400 // http.StatusBadRequest
 	case CodePayloadTooLarge:
-		return http.StatusRequestEntityTooLarge
+		return 413 // http.StatusRequestEntityTooLarge
 	case CodeUnauthorized:
-		return http.StatusUnauthorized
+		return 401 // http.StatusUnauthorized
 	case CodeForbidden:
-		return http.StatusForbidden
+		return 403 // http.StatusForbidden
 	default:
-		return http.StatusInternalServerError
+		return 500 // http.StatusInternalServerError
 	}
 }
 
