@@ -4,8 +4,11 @@
 package observability
 
 import (
+	"net/http"
+	"strconv"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/prometheus/client_golang/prometheus"
 )
 
@@ -126,4 +129,60 @@ func (m *Metrics) ObserveS3(op string, dur time.Duration) {
 // version, git commit, and Go version. Call once at boot with runtime.Version().
 func (m *Metrics) SetBuildInfo(version, commit, goVersion string) {
 	m.buildInfo.WithLabelValues(version, commit, goVersion).Set(1)
+}
+
+// statusRecorder captures the response status for the metrics label without
+// buffering the body.
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (s *statusRecorder) WriteHeader(code int) {
+	s.status = code
+	s.ResponseWriter.WriteHeader(code)
+}
+
+// HTTPMiddleware records RED metrics (http_requests_total,
+// http_request_duration_seconds), the http_requests_in_flight gauge, and
+// http_upload_bytes — all labelled by the templated chi route. Its shape matches
+// api.NewRouter's httpMetrics func so it is passed directly there. The route is
+// pre-resolved from the chi routing tree on the request context (chi sets
+// RouteContext().Routes before the middleware chain runs), keeping label
+// cardinality bounded (unmatched → "unmatched").
+func (m *Metrics) HTTPMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		route := routeLabel(r)
+
+		inFlight := m.httpInFlight.WithLabelValues(route)
+		inFlight.Inc()
+		defer inFlight.Dec()
+
+		if r.ContentLength > 0 {
+			m.httpUploadBytes.Observe(float64(r.ContentLength))
+		}
+
+		start := time.Now()
+		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(rec, r)
+
+		m.httpRequests.WithLabelValues(r.Method, route, strconv.Itoa(rec.status)).Inc()
+		m.httpDuration.WithLabelValues(r.Method, route).Observe(time.Since(start).Seconds())
+	})
+}
+
+// routeLabel resolves the bounded, templated route label for r by pre-matching
+// against the chi routing tree already attached to the request context.
+func routeLabel(r *http.Request) string {
+	rctx := chi.RouteContext(r.Context())
+	if rctx == nil || rctx.Routes == nil {
+		return "unmatched"
+	}
+	tctx := chi.NewRouteContext()
+	if rctx.Routes.Match(tctx, r.Method, r.URL.Path) {
+		if p := tctx.RoutePattern(); p != "" {
+			return p
+		}
+	}
+	return "unmatched"
 }

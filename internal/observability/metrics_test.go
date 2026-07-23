@@ -1,10 +1,14 @@
 package observability
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 )
@@ -77,5 +81,69 @@ func TestSetBuildInfo(t *testing.T) {
 	m.SetBuildInfo("1.4.2", "abc123", runtime.Version())
 	if got := testutil.ToFloat64(m.buildInfo.WithLabelValues("1.4.2", "abc123", runtime.Version())); got != 1 {
 		t.Fatalf("build_info=%v, want 1", got)
+	}
+}
+
+func TestHTTPMiddlewareRecordsTemplatedRoute(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	m := NewMetrics(reg)
+
+	r := chi.NewRouter()
+	r.Use(m.HTTPMiddleware)
+	r.Get("/v1/packs/{name}/resolve", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+
+	r.ServeHTTP(httptest.NewRecorder(),
+		httptest.NewRequest(http.MethodGet, "/v1/packs/web-scraper/resolve", nil))
+
+	if got := testutil.ToFloat64(
+		m.httpRequests.WithLabelValues("GET", "/v1/packs/{name}/resolve", "200")); got != 1 {
+		t.Fatalf("requests_total=%v", got)
+	}
+	if got := testutil.CollectAndCount(m.httpDuration); got != 1 {
+		t.Fatalf("duration series=%d", got)
+	}
+	// in-flight must be back to zero once the request completes.
+	if got := testutil.ToFloat64(
+		m.httpInFlight.WithLabelValues("/v1/packs/{name}/resolve")); got != 0 {
+		t.Fatalf("in_flight=%v", got)
+	}
+}
+
+func TestHTTPMiddlewareUnmatchedBucketsCardinality(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	m := NewMetrics(reg)
+
+	r := chi.NewRouter()
+	r.Use(m.HTTPMiddleware)
+	r.Get("/x", func(http.ResponseWriter, *http.Request) {})
+
+	r.ServeHTTP(httptest.NewRecorder(),
+		httptest.NewRequest(http.MethodGet, "/no/such/path", nil))
+
+	if got := testutil.ToFloat64(
+		m.httpRequests.WithLabelValues("GET", "unmatched", "404")); got != 1 {
+		t.Fatalf("unmatched requests_total=%v", got)
+	}
+}
+
+func TestHTTPMiddlewareRecordsUploadBytes(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	m := NewMetrics(reg)
+
+	r := chi.NewRouter()
+	r.Use(m.HTTPMiddleware)
+	r.Post("/v1/packs/{name}/versions/{version}", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+	})
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/packs/x/versions/1.0.0",
+		strings.NewReader("payload-bytes"))
+	req.ContentLength = int64(len("payload-bytes"))
+	r.ServeHTTP(httptest.NewRecorder(), req)
+
+	if n := testutil.CollectAndCount(m.httpUploadBytes); n != 1 {
+		t.Fatalf("upload_bytes series=%d, want 1", n)
 	}
 }
