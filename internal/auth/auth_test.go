@@ -1,0 +1,53 @@
+package auth
+
+import (
+	"testing"
+
+	"github.com/google/uuid"
+)
+
+func TestPrincipalHas(t *testing.T) {
+	owner := uuid.New()
+	tests := []struct {
+		name   string
+		scopes []Scope
+		want   Scope
+		ok     bool
+	}{
+		{"has reader", []Scope{ScopeReader}, ScopeReader, true},
+		{"missing publisher", []Scope{ScopeReader}, ScopePublisher, false},
+		{"admin does not implicitly grant reader", []Scope{ScopeAdmin}, ScopeReader, false},
+		{"multiple", []Scope{ScopeReader, ScopePublisher}, ScopePublisher, true},
+		{"empty", nil, ScopeReader, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := Principal{OwnerID: owner, Scopes: tt.scopes}
+			if got := p.Has(tt.want); got != tt.ok {
+				t.Fatalf("Has(%s) = %v, want %v", tt.want, got, tt.ok)
+			}
+		})
+	}
+}
+
+func TestPrincipalOwnsOrAdmin(t *testing.T) {
+	owner := uuid.New()
+	other := uuid.New()
+	tests := []struct {
+		name      string
+		principal Principal
+		packOwner uuid.UUID
+		want      bool
+	}{
+		{"same owner", Principal{OwnerID: owner, Scopes: []Scope{ScopePublisher}}, owner, true},
+		{"different owner no admin", Principal{OwnerID: other, Scopes: []Scope{ScopePublisher}}, owner, false},
+		{"different owner but admin", Principal{OwnerID: other, Scopes: []Scope{ScopeAdmin}}, owner, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.principal.OwnsOrAdmin(tt.packOwner); got != tt.want {
+				t.Fatalf("OwnsOrAdmin = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
