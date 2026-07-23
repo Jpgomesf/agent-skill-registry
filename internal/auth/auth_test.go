@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/google/uuid"
@@ -47,6 +48,36 @@ func TestPrincipalOwnsOrAdmin(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := tt.principal.OwnsOrAdmin(tt.packOwner); got != tt.want {
 				t.Fatalf("OwnsOrAdmin = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestParseKey(t *testing.T) {
+	tests := []struct {
+		name    string
+		bearer  string
+		wantID  string
+		wantSec string
+		wantErr error
+	}{
+		{"valid", "skr_live_key_a1b2_deadbeefcafe", "key_a1b2", "deadbeefcafe", nil},
+		{"missing prefix", "key_a1b2_deadbeef", "", "", ErrMalformedKey},
+		{"wrong prefix", "skr_test_key_a1b2_secret", "", "", ErrMalformedKey},
+		{"no secret", "skr_live_key_a1b2_", "", "", ErrMalformedKey},
+		{"not a key id", "skr_live_tok_a1b2_secret", "", "", ErrMalformedKey},
+		{"empty", "", "", "", ErrMalformedKey},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := ParseKey(tt.bearer)
+			if !errors.Is(err, tt.wantErr) {
+				t.Fatalf("err = %v, want %v", err, tt.wantErr)
+			}
+			if tt.wantErr == nil {
+				if got.ID != tt.wantID || got.Secret != tt.wantSec {
+					t.Fatalf("got %+v, want id=%s secret=%s", got, tt.wantID, tt.wantSec)
+				}
 			}
 		})
 	}
