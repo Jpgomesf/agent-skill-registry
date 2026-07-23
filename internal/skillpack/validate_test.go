@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"errors"
 	"io"
+	"strings"
 	"testing"
 )
 
@@ -154,6 +155,20 @@ func TestParseManifest(t *testing.T) {
 			"---\nname: web-scraper\ndescription: ok\nauthor: joao\n---\n",
 			"web-scraper", "",
 			nil, []string{"unknown frontmatter key: author"},
+		},
+		{
+			// 300 two-byte runes = 600 bytes but only 300 chars: valid under the
+			// rune-counted 1–500 bound (would fail a byte-length check).
+			"multibyte description within rune cap",
+			"---\nname: web-scraper\ndescription: " + strings.Repeat("é", 300) + "\n---\n",
+			"web-scraper", "",
+			nil, nil,
+		},
+		{
+			"description over 500 runes",
+			"---\nname: web-scraper\ndescription: " + strings.Repeat("a", 501) + "\n---\n",
+			"web-scraper", "",
+			[]string{ReasonBadFrontmatter}, nil,
 		},
 	}
 	for _, tt := range tests {
@@ -313,6 +328,23 @@ func TestWalkTarballTooLarge(t *testing.T) {
 	_, _, verr := walkTarball(bytes.NewReader(body), limits)
 	if verr == nil || verr.Errors[0].Reason != ReasonTooLarge {
 		t.Fatalf("verr = %v, want too_large", verr)
+	}
+}
+
+func TestWalkTarballSkillMDReadCap(t *testing.T) {
+	// A SKILL.md larger than the 1 MiB metadata cap but well under the
+	// archive-wide MaxUncompressedBytes must be rejected by the read cap, not
+	// silently truncated.
+	limits := Limits{MaxUncompressedBytes: 16 << 20, MaxTarballFiles: 100}
+	oversize := "---\nname: web-scraper\ndescription: ok\n---\n" +
+		strings.Repeat("x", (2<<20)) // ~2 MiB body, highly compressible
+	body := makeTarGz(t, []tarEntry{{name: "SKILL.md", content: oversize}})
+	_, _, verr := walkTarball(bytes.NewReader(body), limits)
+	if verr == nil || verr.Errors[0].Reason != ReasonTooLarge {
+		t.Fatalf("verr = %v, want too_large from SKILL.md read cap", verr)
+	}
+	if verr.Errors[0].Field != "SKILL.md" {
+		t.Fatalf("field = %q, want SKILL.md", verr.Errors[0].Field)
 	}
 }
 
