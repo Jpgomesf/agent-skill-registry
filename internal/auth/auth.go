@@ -57,7 +57,7 @@ var (
 // ParsedKey is the split form of "skr_live_<publicid>_<secret>", where the
 // public id is itself "key_<rand>". The secret is opaque and underscore-free.
 type ParsedKey struct {
-	ID     string // public id, e.g. "key_a1b2"
+	ID     string // public id, e.g. "key_a1b2c3d4e5f60718" (key_ + 16 hex)
 	Secret string
 }
 
@@ -92,8 +92,11 @@ func VerifyHash(stored, computed []byte) bool {
 
 // GenerateKey mints a new key: it returns the one-time plaintext
 // "skr_live_<id>_<secret>", the public id, and the stored sha256(secret) hash.
+// The public id draws 8 random bytes (16 hex chars) so its 64-bit space keeps
+// primary-key collisions negligible at any realistic key count — no
+// collision-retry needed at the CreateKey call site.
 func GenerateKey() (plaintext, id string, hash []byte, err error) {
-	idBytes := make([]byte, 4)
+	idBytes := make([]byte, 8)
 	if _, err = rand.Read(idBytes); err != nil {
 		return "", "", nil, err
 	}

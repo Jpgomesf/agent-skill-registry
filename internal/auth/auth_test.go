@@ -1,7 +1,9 @@
 package auth
 
 import (
+	"encoding/hex"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -107,6 +109,17 @@ func TestGenerateKey(t *testing.T) {
 	}
 	if len(hash) != 32 {
 		t.Fatalf("hash length = %d, want 32", len(hash))
+	}
+	// Public id is "key_" + 16 hex chars (8 random bytes → 64-bit space).
+	hexID, ok := strings.CutPrefix(id, "key_")
+	if !ok {
+		t.Fatalf("id %q missing key_ prefix", id)
+	}
+	if len(hexID) != 16 {
+		t.Fatalf("id hex width = %d, want 16", len(hexID))
+	}
+	if _, err := hex.DecodeString(hexID); err != nil {
+		t.Fatalf("id suffix %q is not hex: %v", hexID, err)
 	}
 	parsed, err := ParseKey(plaintext)
 	if err != nil {
