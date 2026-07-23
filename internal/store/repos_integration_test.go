@@ -402,3 +402,160 @@ func TestBlobRepoGetNotFound(t *testing.T) {
 		t.Fatalf("err = %v, want ErrNotFound", err)
 	}
 }
+
+// seedVersionDeps creates an owner, key, pack, and blob so versions can be
+// inserted. Returns the pack id, blob digest, and key id.
+func seedVersionDeps(t *testing.T, db *store.DB) (packID uuid.UUID, digest, keyID string) {
+	t.Helper()
+	ctx := context.Background()
+	owner, err := store.NewOwnerRepo(db.Pool).Create(ctx, "acme")
+	if err != nil {
+		t.Fatalf("owner: %v", err)
+	}
+	keyID = "key_a1b2"
+	if err := store.NewAPIKeyRepo(db.Pool).Create(ctx, store.APIKey{
+		ID: keyID, OwnerID: owner.ID, KeyHash: []byte("h"), Name: "ci",
+		Scopes: []string{"publisher"},
+	}); err != nil {
+		t.Fatalf("key: %v", err)
+	}
+	pack, err := store.NewPackRepo(db.Pool).Create(ctx, "web-scraper", "", owner.ID)
+	if err != nil {
+		t.Fatalf("pack: %v", err)
+	}
+	digest = "sha256:aaaa"
+	if err := store.NewBlobRepo(db.Pool).Upsert(ctx, store.Blob{
+		Digest: digest, SizeBytes: 10, S3Key: "skills/sha256/aa/aaaa.tar.gz",
+	}); err != nil {
+		t.Fatalf("blob: %v", err)
+	}
+	return pack.ID, digest, keyID
+}
+
+func mkVersion(packID uuid.UUID, digest, keyID, v string, maj, minr, pat int, pre string) store.Version {
+	return store.Version{
+		PackID:       packID,
+		Version:      v,
+		Major:        maj,
+		Minor:        minr,
+		Patch:        pat,
+		Prerelease:   pre,
+		IsPrerelease: pre != "",
+		BlobDigest:   digest,
+		SizeBytes:    10,
+		Manifest:     []byte(`{"name":"web-scraper","description":"x"}`),
+		Files:        []byte(`["SKILL.md"]`),
+		PublishedBy:  keyID,
+	}
+}
+
+func TestVersionRepoInsertGet(t *testing.T) {
+	db := newTestDB(t)
+	ctx := context.Background()
+	packID, digest, keyID := seedVersionDeps(t, db)
+	vers := store.NewVersionRepo(db.Pool)
+
+	if err := vers.Insert(ctx, mkVersion(packID, digest, keyID, "1.2.0", 1, 2, 0, "")); err != nil {
+		t.Fatalf("insert: %v", err)
+	}
+
+	got, err := vers.GetByVersion(ctx, packID, "1.2.0")
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if got.Major != 1 || got.Minor != 2 || got.Patch != 0 {
+		t.Fatalf("semver cols = %d.%d.%d, want 1.2.0", got.Major, got.Minor, got.Patch)
+	}
+	if got.ID == uuid.Nil {
+		t.Fatal("expected generated version id")
+	}
+	if string(got.Manifest) == "" || string(got.Files) == "" {
+		t.Fatal("manifest/files jsonb did not round-trip")
+	}
+
+	// UNIQUE(pack_id, version) rejects a re-insert, surfaced as ErrConflict.
+	if err := vers.Insert(ctx, mkVersion(packID, digest, keyID, "1.2.0", 1, 2, 0, "")); !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("err = %v, want ErrConflict on duplicate (pack_id, version)", err)
+	}
+}
+
+func TestVersionRepoGetNotFound(t *testing.T) {
+	db := newTestDB(t)
+	packID, _, _ := seedVersionDeps(t, db)
+	_, err := store.NewVersionRepo(db.Pool).GetByVersion(context.Background(), packID, "9.9.9")
+	if !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("err = %v, want ErrNotFound", err)
+	}
+}
+
+func TestVersionRepoListForResolveExcludesYanked(t *testing.T) {
+	db := newTestDB(t)
+	ctx := context.Background()
+	packID, digest, keyID := seedVersionDeps(t, db)
+	vers := store.NewVersionRepo(db.Pool)
+
+	must := func(v store.Version) {
+		if err := vers.Insert(ctx, v); err != nil {
+			t.Fatalf("insert %s: %v", v.Version, err)
+		}
+	}
+	must(mkVersion(packID, digest, keyID, "1.0.0", 1, 0, 0, ""))
+	must(mkVersion(packID, digest, keyID, "1.1.0", 1, 1, 0, ""))
+	must(mkVersion(packID, digest, keyID, "1.2.0-rc.1", 1, 2, 0, "rc.1"))
+
+	v110, err := vers.GetByVersion(ctx, packID, "1.1.0")
+	if err != nil {
+		t.Fatalf("get 1.1.0: %v", err)
+	}
+	reason := "bad build"
+	if err := vers.SetYanked(ctx, v110.ID, true, &reason); err != nil {
+		t.Fatalf("set yanked: %v", err)
+	}
+
+	cands, err := vers.ListForResolve(ctx, packID)
+	if err != nil {
+		t.Fatalf("list for resolve: %v", err)
+	}
+	if len(cands) != 2 {
+		t.Fatalf("candidate count = %d, want 2 (yanked excluded)", len(cands))
+	}
+	// Coarse order: stable ranks above prerelease.
+	if cands[0].IsPrerelease {
+		t.Fatal("expected a stable version first (coarse index order)")
+	}
+	if !cands[len(cands)-1].IsPrerelease {
+		t.Fatal("expected the prerelease last")
+	}
+}
+
+func TestVersionRepoListPagination(t *testing.T) {
+	db := newTestDB(t)
+	ctx := context.Background()
+	packID, digest, keyID := seedVersionDeps(t, db)
+	vers := store.NewVersionRepo(db.Pool)
+	for _, v := range []struct {
+		s      string
+		ma, mi int
+	}{{"1.0.0", 1, 0}, {"1.1.0", 1, 1}, {"1.2.0", 1, 2}} {
+		if err := vers.Insert(ctx, mkVersion(packID, digest, keyID, v.s, v.ma, v.mi, 0, "")); err != nil {
+			t.Fatalf("insert %s: %v", v.s, err)
+		}
+	}
+
+	page1, err := vers.List(ctx, packID, store.PageParams{Limit: 2}, false)
+	if err != nil {
+		t.Fatalf("page1: %v", err)
+	}
+	if len(page1) != 2 {
+		t.Fatalf("page1 len = %d, want 2", len(page1))
+	}
+	last := page1[len(page1)-1]
+	page2, err := vers.List(ctx, packID,
+		store.PageParams{Limit: 2, Cursor: store.EncodeCursor(last.PublishedAt.UTC().Format(time.RFC3339Nano), last.ID)}, false)
+	if err != nil {
+		t.Fatalf("page2: %v", err)
+	}
+	if len(page2) != 1 {
+		t.Fatalf("page2 len = %d, want 1", len(page2))
+	}
+}
