@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/Masterminds/semver/v3"
+	"go.opentelemetry.io/otel"
 
 	"github.com/Jpgomesf/agent-skill-registry/internal/store"
 )
@@ -79,5 +80,41 @@ type ResolveResult struct {
 	DownloadURL string `json:"download_url"`
 }
 
-// (Resolve method is added in the next task; the context import above is used there.)
-var _ = context.Background
+// tracer is the package tracer from the OTel global provider. It is a no-op
+// until the provider is installed at boot (Day 09), after which spans record.
+// Every domain method that opens a span references this single package-level var.
+var tracer = otel.Tracer("github.com/Jpgomesf/agent-skill-registry/internal/registry")
+
+// Resolve maps a constraint to the highest satisfying, non-yanked version.
+func (s *Service) Resolve(ctx context.Context, req ResolveRequest) (ResolveResult, error) {
+	ctx, span := tracer.Start(ctx, "registry.Resolve")
+	defer span.End()
+
+	pack, err := s.packs.GetByName(ctx, req.Name)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			s.mx().IncResolve("pack_not_found")
+			return ResolveResult{}, NotFoundPack(req.Name)
+		}
+		return ResolveResult{}, Internal(err)
+	}
+	candidates, err := s.versions.ListForResolve(ctx, pack.ID)
+	if err != nil {
+		return ResolveResult{}, Internal(err)
+	}
+	best, err := resolveConstraint(req.Constraint, candidates)
+	if err != nil {
+		return ResolveResult{}, Invalid(req.Constraint)
+	}
+	if best == nil {
+		s.mx().IncResolve("no_match")
+		return ResolveResult{}, NoMatch(req.Name, req.Constraint)
+	}
+	s.mx().IncResolve("hit")
+	return ResolveResult{
+		Constraint:  req.Constraint,
+		Resolved:    best.Version,
+		Digest:      best.BlobDigest,
+		DownloadURL: downloadURL(req.Name, best.Version),
+	}, nil
+}

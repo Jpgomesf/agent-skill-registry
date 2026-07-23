@@ -1,10 +1,12 @@
 package registry
 
 import (
+	"context"
 	"errors"
 	"testing"
 
 	"github.com/Masterminds/semver/v3"
+	"github.com/google/uuid"
 
 	"github.com/Jpgomesf/agent-skill-registry/internal/store"
 )
@@ -79,4 +81,60 @@ func TestResolveConstraint(t *testing.T) {
 			}
 		})
 	}
+}
+
+func newResolveService(pack store.Pack, versions []store.Version) *Service {
+	return &Service{
+		packs:    &fakePackRepo{byName: map[string]store.Pack{pack.Name: pack}},
+		versions: &fakeVersionRepo{forResolve: map[uuid.UUID][]store.Version{pack.ID: versions}},
+	}
+}
+
+func TestResolve(t *testing.T) {
+	pack := store.Pack{ID: uuid.New(), Name: "web-scraper"}
+	vs := mkVersions("1.0.0", "1.1.0", "1.2.0")
+
+	t.Run("hit", func(t *testing.T) {
+		s := newResolveService(pack, vs)
+		got, err := s.Resolve(context.Background(), ResolveRequest{Name: "web-scraper", Constraint: "^1.0.0"})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got.Resolved != "1.2.0" || got.Digest != "sha256:1.2.0" {
+			t.Fatalf("resolved/digest = %s / %s", got.Resolved, got.Digest)
+		}
+		if got.DownloadURL != "/v1/packs/web-scraper/versions/1.2.0/download" {
+			t.Fatalf("download_url = %s", got.DownloadURL)
+		}
+		if got.Constraint != "^1.0.0" {
+			t.Fatalf("constraint = %s", got.Constraint)
+		}
+	})
+
+	t.Run("no match", func(t *testing.T) {
+		s := newResolveService(pack, vs)
+		_, err := s.Resolve(context.Background(), ResolveRequest{Name: "web-scraper", Constraint: "^3.0.0"})
+		var de *Error
+		if !errors.As(err, &de) || de.Code != CodeNoMatchingVersion {
+			t.Fatalf("want no_matching_version, got %v", err)
+		}
+	})
+
+	t.Run("invalid constraint", func(t *testing.T) {
+		s := newResolveService(pack, vs)
+		_, err := s.Resolve(context.Background(), ResolveRequest{Name: "web-scraper", Constraint: "nope"})
+		var de *Error
+		if !errors.As(err, &de) || de.Code != CodeInvalidConstraint {
+			t.Fatalf("want invalid_constraint, got %v", err)
+		}
+	})
+
+	t.Run("pack not found", func(t *testing.T) {
+		s := newResolveService(pack, vs)
+		_, err := s.Resolve(context.Background(), ResolveRequest{Name: "ghost", Constraint: "^1.0.0"})
+		var de *Error
+		if !errors.As(err, &de) || de.Code != CodePackNotFound {
+			t.Fatalf("want pack_not_found, got %v", err)
+		}
+	})
 }
