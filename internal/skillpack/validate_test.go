@@ -73,3 +73,38 @@ func TestIsRegular(t *testing.T) {
 		}
 	}
 }
+
+func TestFrontmatterBlock(t *testing.T) {
+	tests := []struct {
+		name    string
+		in      string
+		wantOK  bool
+		wantYML string
+	}{
+		{
+			"well formed",
+			"---\nname: web-scraper\ndescription: hi\n---\n# body\n",
+			true,
+			"name: web-scraper\ndescription: hi\n",
+		},
+		{
+			"crlf line endings",
+			"---\r\nname: x\r\n---\r\nbody\r\n",
+			true,
+			"name: x\n",
+		},
+		{"no opening delimiter", "name: x\n", false, ""},
+		{"no closing delimiter", "---\nname: x\n", false, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, ok := frontmatterBlock([]byte(tt.in))
+			if ok != tt.wantOK {
+				t.Fatalf("ok = %v, want %v", ok, tt.wantOK)
+			}
+			if ok && string(got) != tt.wantYML {
+				t.Fatalf("block = %q, want %q", got, tt.wantYML)
+			}
+		})
+	}
+}

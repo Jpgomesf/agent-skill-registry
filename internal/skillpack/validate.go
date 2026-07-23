@@ -63,3 +63,20 @@ const legacyRegularType byte = 0
 func isRegular(typeflag byte) bool {
 	return typeflag == tar.TypeReg || typeflag == legacyRegularType
 }
+
+// frontmatterBlock extracts the YAML between the leading "---" line and the
+// next "---" line. Returns the raw YAML (with a trailing newline) and true when
+// both delimiters are present.
+func frontmatterBlock(data []byte) ([]byte, bool) {
+	s := strings.ReplaceAll(string(data), "\r\n", "\n")
+	const open = "---\n"
+	if !strings.HasPrefix(s, open) {
+		return nil, false
+	}
+	rest := s[len(open):]
+	idx := strings.Index(rest, "\n---")
+	if idx < 0 {
+		return nil, false
+	}
+	return []byte(rest[:idx+1]), true
+}
