@@ -3,12 +3,14 @@ module github.com/Jpgomesf/agent-skill-registry
 go 1.26
 
 require (
+	github.com/Masterminds/semver/v3 v3.5.0
 	github.com/aws/aws-sdk-go-v2 v1.43.0
 	github.com/aws/aws-sdk-go-v2/config v1.32.31
 	github.com/aws/aws-sdk-go-v2/credentials v1.19.30
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.106.0
 	github.com/aws/smithy-go v1.27.4
 	github.com/caarlos0/env/v11 v11.4.1
+	github.com/goccy/go-yaml v1.19.2
 	github.com/testcontainers/testcontainers-go/modules/minio v0.43.0
 )
 
