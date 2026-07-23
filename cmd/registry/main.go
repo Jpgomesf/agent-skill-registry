@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -30,6 +31,12 @@ func run(args []string, logOut io.Writer) error {
 		}
 		logger := newLogger(logOut, cfg.LogLevel)
 		return serve(cfg, logger)
+	case "migrate":
+		cfg, err := config.Load()
+		if err != nil {
+			return err
+		}
+		return runMigrate(context.Background(), args[1:], cfg.DatabaseURL)
 	default:
 		return fmt.Errorf("unknown subcommand %q (want serve|migrate|keys)", args[0])
 	}
