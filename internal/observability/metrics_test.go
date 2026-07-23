@@ -147,3 +147,39 @@ func TestHTTPMiddlewareRecordsUploadBytes(t *testing.T) {
 		t.Fatalf("upload_bytes series=%d, want 1", n)
 	}
 }
+
+type fakePoolStats struct {
+	inUse, idle int32
+	acqCount    int64
+	acqDur      time.Duration
+}
+
+func (f fakePoolStats) AcquiredConns() int32           { return f.inUse }
+func (f fakePoolStats) IdleConns() int32               { return f.idle }
+func (f fakePoolStats) AcquireCount() int64            { return f.acqCount }
+func (f fakePoolStats) AcquireDuration() time.Duration { return f.acqDur }
+
+func TestPoolCollector(t *testing.T) {
+	stats := fakePoolStats{inUse: 3, idle: 7, acqCount: 5, acqDur: 250 * time.Millisecond}
+	c := newPoolCollector(func() poolStats { return stats })
+
+	reg := prometheus.NewRegistry()
+	reg.MustRegister(c)
+
+	expected := `
+# HELP db_pool_conns_idle Idle connections in the pgx pool.
+# TYPE db_pool_conns_idle gauge
+db_pool_conns_idle 7
+# HELP db_pool_conns_in_use Connections currently acquired from the pgx pool.
+# TYPE db_pool_conns_in_use gauge
+db_pool_conns_in_use 3
+`
+	if err := testutil.GatherAndCompare(reg, strings.NewReader(expected),
+		"db_pool_conns_in_use", "db_pool_conns_idle"); err != nil {
+		t.Fatal(err)
+	}
+	// Two gauges + one histogram = three descriptors.
+	if n := testutil.CollectAndCount(c); n != 3 {
+		t.Fatalf("collected series=%d, want 3", n)
+	}
+}

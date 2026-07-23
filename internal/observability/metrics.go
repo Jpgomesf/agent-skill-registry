@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prometheus/client_golang/prometheus"
 )
 
@@ -185,4 +186,54 @@ func routeLabel(r *http.Request) string {
 		}
 	}
 	return "unmatched"
+}
+
+// poolStats is the slice of *pgxpool.Stat the collector needs; *pgxpool.Stat
+// satisfies it, so production passes pool.Stat directly and tests fake it.
+type poolStats interface {
+	AcquiredConns() int32
+	IdleConns() int32
+	AcquireCount() int64
+	AcquireDuration() time.Duration
+}
+
+type poolCollector struct {
+	stat        func() poolStats
+	inUseDesc   *prometheus.Desc
+	idleDesc    *prometheus.Desc
+	acquireDesc *prometheus.Desc
+}
+
+// NewPoolCollector builds a prometheus.Collector that reads db_pool_* metrics
+// from pool.Stat() on every scrape. Register it on the same registry as
+// NewMetrics.
+func NewPoolCollector(pool *pgxpool.Pool) prometheus.Collector {
+	return newPoolCollector(func() poolStats { return pool.Stat() })
+}
+
+func newPoolCollector(stat func() poolStats) *poolCollector {
+	return &poolCollector{
+		stat:        stat,
+		inUseDesc:   prometheus.NewDesc("db_pool_conns_in_use", "Connections currently acquired from the pgx pool.", nil, nil),
+		idleDesc:    prometheus.NewDesc("db_pool_conns_idle", "Idle connections in the pgx pool.", nil, nil),
+		acquireDesc: prometheus.NewDesc("db_pool_acquire_seconds", "Cumulative time spent acquiring connections from the pgx pool.", nil, nil),
+	}
+}
+
+func (c *poolCollector) Describe(ch chan<- *prometheus.Desc) {
+	ch <- c.inUseDesc
+	ch <- c.idleDesc
+	ch <- c.acquireDesc
+}
+
+func (c *poolCollector) Collect(ch chan<- prometheus.Metric) {
+	s := c.stat()
+	ch <- prometheus.MustNewConstMetric(c.inUseDesc, prometheus.GaugeValue, float64(s.AcquiredConns()))
+	ch <- prometheus.MustNewConstMetric(c.idleDesc, prometheus.GaugeValue, float64(s.IdleConns()))
+	ch <- prometheus.MustNewConstHistogram(
+		c.acquireDesc,
+		uint64(s.AcquireCount()),
+		s.AcquireDuration().Seconds(),
+		map[float64]uint64{}, // no explicit buckets: only _count/_sum from cumulative stats
+	)
 }
