@@ -1,0 +1,54 @@
+rule_files:
+  - rules.yaml
+
+evaluation_interval: 1m
+
+tests:
+  - name: sustained 5xx spike burns availability budget fast
+    interval: 1m
+    input_series:
+      - series: 'http_requests_total{route="/v1/packs/{name}/resolve", method="GET", status="500"}'
+        values: '0+30x120'
+      - series: 'http_requests_total{route="/v1/packs/{name}/resolve", method="GET", status="200"}'
+        values: '0+30x120'
+    promql_expr_test:
+      - eval_time: 90m
+        expr: sli:http_availability_error_ratio:rate5m
+        exp_samples:
+          - labels: '{__name__="sli:http_availability_error_ratio:rate5m"}'
+            value: 0.5
+    alert_rule_test:
+      - eval_time: 90m
+        alertname: AvailabilityFastBurn
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              slo: availability
+            exp_annotations:
+              summary: "Availability budget burning fast (14.4x)"
+              description: "5xx ratio on /v1/* exceeds 14.4x the 99.9% budget over both 1h and 5m."
+
+  - name: no traffic never pages
+    interval: 1m
+    input_series:
+      - series: 'http_requests_total{route="/v1/packs/{name}/resolve", method="GET", status="200"}'
+        values: '0+30x120'
+    alert_rule_test:
+      - eval_time: 90m
+        alertname: AvailabilityFastBurn
+        exp_alerts: []
+
+  - name: readiness stuck at zero pages after 2m
+    interval: 1m
+    input_series:
+      - series: 'registry_ready'
+        values: '0x5'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: ReadinessFailing
+        exp_alerts:
+          - exp_labels:
+              severity: page
+            exp_annotations:
+              summary: "Readiness probe failing"
+              description: "registry_ready has been 0 for 2m — pod is draining or a dependency (DB/S3) is down."

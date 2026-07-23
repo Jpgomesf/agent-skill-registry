@@ -1,0 +1,79 @@
+{
+  "title": "agent-skill-registry",
+  "uid": "agent-skill-registry",
+  "schemaVersion": 39,
+  "version": 1,
+  "time": { "from": "now-1h", "to": "now" },
+  "templating": {
+    "list": [
+      {
+        "name": "DS_PROMETHEUS",
+        "type": "datasource",
+        "query": "prometheus",
+        "current": {}
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "title": "Request rate by route (RED: Rate)",
+      "type": "timeseries",
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+      "targets": [
+        { "expr": "sum by (route) (rate(http_requests_total{route=~\"/v1/.*\"}[5m]))", "legendFormat": "{{route}}" }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "5xx error ratio on /v1 (RED: Errors)",
+      "type": "timeseries",
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+      "targets": [
+        { "expr": "sli:http_availability_error_ratio:rate5m", "legendFormat": "error ratio" }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Resolve latency p99 (RED: Duration)",
+      "type": "timeseries",
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
+      "targets": [
+        { "expr": "sli:resolve_latency:p99_5m", "legendFormat": "p99 resolve (s)" }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Blob dedup hits",
+      "type": "timeseries",
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
+      "targets": [
+        { "expr": "rate(registry_blob_dedup_hits_total[5m])", "legendFormat": "dedup/s" }
+      ]
+    },
+    {
+      "id": 5,
+      "title": "Validation failures by reason",
+      "type": "timeseries",
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 16 },
+      "targets": [
+        { "expr": "sum by (reason) (rate(registry_validation_failures_total[5m]))", "legendFormat": "{{reason}}" }
+      ]
+    },
+    {
+      "id": 6,
+      "title": "Readiness",
+      "type": "stat",
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 16 },
+      "targets": [
+        { "expr": "max(registry_ready)", "legendFormat": "ready" }
+      ]
+    }
+  ]
+}
