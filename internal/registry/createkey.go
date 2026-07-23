@@ -27,6 +27,11 @@ func (s *Service) CreateKey(ctx context.Context, req CreateKeyRequest) (CreateKe
 	owner, err := s.owners.GetByName(ctx, req.OwnerName)
 	if errors.Is(err, store.ErrNotFound) {
 		owner, err = s.owners.Create(ctx, req.OwnerName)
+		if errors.Is(err, store.ErrConflict) {
+			// A concurrent CreateKey created this new owner first (UNIQUE(name));
+			// the winner's row is now committed+visible, so re-read it — never a 500.
+			owner, err = s.owners.GetByName(ctx, req.OwnerName)
+		}
 	}
 	if err != nil {
 		return CreateKeyResult{}, Internal(err)
@@ -46,6 +51,11 @@ func (s *Service) CreateKey(ctx context.Context, req CreateKeyRequest) (CreateKe
 		Name:    req.Name,
 		Scopes:  scopes,
 	}); err != nil {
+		if errors.Is(err, store.ErrConflict) {
+			// Astronomically rare 64-bit key-id primary-key collision: surface a
+			// clean 409-mapping conflict rather than a 500.
+			return CreateKeyResult{}, Conflict(req.OwnerName, id)
+		}
 		return CreateKeyResult{}, Internal(err)
 	}
 	return CreateKeyResult{Plaintext: plaintext, KeyID: id, Scopes: req.Scopes}, nil
