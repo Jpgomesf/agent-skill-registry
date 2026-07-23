@@ -31,6 +31,8 @@ func run(args []string, logOut io.Writer) error {
 		}
 		logger := newLogger(logOut, cfg.LogLevel)
 		return serve(cfg, logger)
+	case "keys":
+		return runKeys(args[1:], logOut)
 	case "migrate":
 		cfg, err := config.Load()
 		if err != nil {
