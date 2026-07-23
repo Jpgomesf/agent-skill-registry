@@ -27,3 +27,32 @@ func TestLimitedReaderOverCap(t *testing.T) {
 		t.Fatalf("err = %v, want errTooLarge", err)
 	}
 }
+
+func TestSafePath(t *testing.T) {
+	tests := []struct {
+		name     string
+		in       string
+		wantOK   bool
+		wantPath string
+	}{
+		{"root file", "SKILL.md", true, "SKILL.md"},
+		{"nested file", "scripts/scrape.py", true, "scripts/scrape.py"},
+		{"dot-slash prefix", "./SKILL.md", true, "SKILL.md"},
+		{"absolute", "/etc/passwd", false, ""},
+		{"parent traversal", "../evil", false, ""},
+		{"embedded traversal", "a/../../evil", false, ""},
+		{"trailing traversal", "a/..", false, ""},
+		{"empty", "", false, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, ok := safePath(tt.in)
+			if ok != tt.wantOK {
+				t.Fatalf("safePath(%q) ok = %v, want %v", tt.in, ok, tt.wantOK)
+			}
+			if ok && got != tt.wantPath {
+				t.Fatalf("safePath(%q) = %q, want %q", tt.in, got, tt.wantPath)
+			}
+		})
+	}
+}

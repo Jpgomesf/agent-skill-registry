@@ -3,6 +3,8 @@ package skillpack
 import (
 	"errors"
 	"io"
+	"path"
+	"strings"
 )
 
 // errTooLarge trips once cumulative decompressed bytes exceed the cap.
@@ -25,4 +27,25 @@ func (l *limitedReader) Read(p []byte) (int, error) {
 		return n, errTooLarge
 	}
 	return n, err
+}
+
+// safePath cleans a tar entry name (tar uses forward slashes) and rejects
+// absolute paths and any ".." traversal. Returns the cleaned relative path and
+// true when the name is safe.
+func safePath(name string) (string, bool) {
+	if name == "" {
+		return "", false
+	}
+	if strings.HasPrefix(name, "/") {
+		return "", false
+	}
+	clean := path.Clean(name)
+	if clean == ".." || clean == "." ||
+		strings.HasPrefix(clean, "../") || strings.Contains(clean, "/../") {
+		return "", false
+	}
+	if strings.HasPrefix(clean, "/") {
+		return "", false
+	}
+	return clean, true
 }
