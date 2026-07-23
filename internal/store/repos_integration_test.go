@@ -4,9 +4,11 @@ package store_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/modules/postgres"
@@ -116,5 +118,66 @@ func TestMigrateUpDown(t *testing.T) {
 	}
 	if tableExists(t, db.Pool, "versions") {
 		t.Fatal("table versions still present after MigrateDown")
+	}
+}
+
+func TestOwnerRepoRoundTrip(t *testing.T) {
+	db := newTestDB(t)
+	ctx := context.Background()
+	repo := store.NewOwnerRepo(db.Pool)
+
+	created, err := repo.Create(ctx, "acme")
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if created.ID == uuid.Nil {
+		t.Fatal("expected a generated owner id")
+	}
+	if created.Name != "acme" {
+		t.Fatalf("name = %q, want acme", created.Name)
+	}
+	if created.CreatedAt.IsZero() {
+		t.Fatal("created_at not populated")
+	}
+
+	byID, err := repo.GetByID(ctx, created.ID)
+	if err != nil {
+		t.Fatalf("get by id: %v", err)
+	}
+	if byID.ID != created.ID {
+		t.Fatalf("GetByID id = %v, want %v", byID.ID, created.ID)
+	}
+
+	byName, err := repo.GetByName(ctx, "acme")
+	if err != nil {
+		t.Fatalf("get by name: %v", err)
+	}
+	if byName.ID != created.ID {
+		t.Fatalf("GetByName id = %v, want %v", byName.ID, created.ID)
+	}
+}
+
+func TestOwnerRepoNotFound(t *testing.T) {
+	db := newTestDB(t)
+	ctx := context.Background()
+	repo := store.NewOwnerRepo(db.Pool)
+
+	if _, err := repo.GetByName(ctx, "ghost"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("GetByName err = %v, want ErrNotFound", err)
+	}
+	if _, err := repo.GetByID(ctx, uuid.New()); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("GetByID err = %v, want ErrNotFound", err)
+	}
+}
+
+func TestOwnerRepoDuplicateNameConflict(t *testing.T) {
+	db := newTestDB(t)
+	ctx := context.Background()
+	repo := store.NewOwnerRepo(db.Pool)
+	if _, err := repo.Create(ctx, "acme"); err != nil {
+		t.Fatalf("first create: %v", err)
+	}
+	if _, err := repo.Create(ctx, "acme"); !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("err = %v, want ErrConflict", err)
 	}
 }
