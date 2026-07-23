@@ -54,3 +54,45 @@ func TestGetVersion(t *testing.T) {
 	}
 	_ = time.Now
 }
+
+func TestGetPack(t *testing.T) {
+	pack := store.Pack{ID: uuid.New(), Name: "web-scraper", Description: "scraper"}
+	t.Run("computes latest stable", func(t *testing.T) {
+		s := &Service{
+			packs: &fakePackRepo{byName: map[string]store.Pack{pack.Name: pack}},
+			versions: &fakeVersionRepo{forResolve: map[uuid.UUID][]store.Version{
+				pack.ID: mkVersions("1.0.0", "1.2.0", "1.3.0-rc.1"),
+			}},
+		}
+		got, err := s.GetPack(context.Background(), "web-scraper")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got.LatestVersion == nil || *got.LatestVersion != "1.2.0" {
+			t.Fatalf("latest = %v, want 1.2.0", got.LatestVersion)
+		}
+	})
+	t.Run("latest null when no stable remains", func(t *testing.T) {
+		s := &Service{
+			packs: &fakePackRepo{byName: map[string]store.Pack{pack.Name: pack}},
+			versions: &fakeVersionRepo{forResolve: map[uuid.UUID][]store.Version{
+				pack.ID: mkVersions("1.0.0-rc.1"),
+			}},
+		}
+		got, err := s.GetPack(context.Background(), "web-scraper")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got.LatestVersion != nil {
+			t.Fatalf("latest = %v, want nil", *got.LatestVersion)
+		}
+	})
+	t.Run("pack not found", func(t *testing.T) {
+		s := &Service{packs: &fakePackRepo{byName: map[string]store.Pack{}}}
+		_, err := s.GetPack(context.Background(), "ghost")
+		var de *Error
+		if !errors.As(err, &de) || de.Code != CodePackNotFound {
+			t.Fatalf("want pack_not_found, got %v", err)
+		}
+	})
+}

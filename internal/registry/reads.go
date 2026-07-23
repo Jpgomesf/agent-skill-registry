@@ -3,6 +3,9 @@ package registry
 import (
 	"context"
 	"errors"
+	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/Jpgomesf/agent-skill-registry/internal/store"
 )
@@ -27,4 +30,48 @@ func (s *Service) GetVersion(ctx context.Context, name, version string) (Version
 		return VersionView{}, Internal(err)
 	}
 	return s.view(name, v), nil
+}
+
+// latestFor computes the highest non-prerelease, non-yanked version string for a
+// pack, or nil when none exists. ListForResolve already excludes yanked rows.
+func (s *Service) latestFor(ctx context.Context, packID uuid.UUID) (*string, error) {
+	candidates, err := s.versions.ListForResolve(ctx, packID)
+	if err != nil {
+		return nil, err
+	}
+	best := pickLatest(candidates)
+	if best == nil {
+		return nil, nil
+	}
+	v := best.Version
+	return &v, nil
+}
+
+// PackView is the metadata view for a pack (GET /v1/packs and /v1/packs/{name}).
+type PackView struct {
+	Name          string    `json:"name"`
+	Description   string    `json:"description"`
+	LatestVersion *string   `json:"latest_version"`
+	CreatedAt     time.Time `json:"created_at"`
+}
+
+// GetPack returns pack metadata plus the computed latest version.
+func (s *Service) GetPack(ctx context.Context, name string) (PackView, error) {
+	pack, err := s.packs.GetByName(ctx, name)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return PackView{}, NotFoundPack(name)
+		}
+		return PackView{}, Internal(err)
+	}
+	latest, err := s.latestFor(ctx, pack.ID)
+	if err != nil {
+		return PackView{}, Internal(err)
+	}
+	return PackView{
+		Name:          pack.Name,
+		Description:   pack.Description,
+		LatestVersion: latest,
+		CreatedAt:     pack.CreatedAt,
+	}, nil
 }
