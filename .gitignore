@@ -1,4 +1,5 @@
 /bin/
+/registry
 *.out
 *.test
 coverage.*
