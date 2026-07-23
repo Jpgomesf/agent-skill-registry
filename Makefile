@@ -44,3 +44,15 @@ demo-check:
 ## demo: run the end-to-end demo against a running stack (docker compose up first)
 demo:
 	bash scripts/demo.sh
+
+# kubeconform template uses .ResourceKind/.ResourceAPIVersion (the field names
+# exposed by kubeconform's schema-location templating) to reach the CRD catalog.
+KUBECONFORM_SCHEMAS := -schema-location default \
+	-schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
+
+.PHONY: k8s-validate
+
+## k8s-validate: render kustomize overlays and validate against schemas + CRD catalog
+k8s-validate:
+	kustomize build deploy/k8s/base           | kubeconform -strict -summary $(KUBECONFORM_SCHEMAS)
+	kustomize build deploy/k8s/overlays/local | kubeconform -strict -summary $(KUBECONFORM_SCHEMAS)

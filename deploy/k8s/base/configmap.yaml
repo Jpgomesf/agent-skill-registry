@@ -1,0 +1,20 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: registry-config
+data:
+  API_ADDR: ":8080"
+  ADMIN_ADDR: ":9090"
+  S3_ENDPOINT: "http://minio:9000"
+  S3_BUCKET: "skill-packs"
+  S3_REGION: "us-east-1"
+  OTEL_EXPORTER_OTLP_ENDPOINT: ""
+  LOG_LEVEL: "info"
+  MAX_UPLOAD_BYTES: "10485760"
+  MAX_UNCOMPRESSED_BYTES: "52428800"
+  MAX_TARBALL_FILES: "2000"
+  PRESIGN_TTL: "5m"
+  REQUEST_TIMEOUT: "30s"
+  UPLOAD_TIMEOUT: "60s"
+  SHUTDOWN_TIMEOUT: "15s"
+  ANON_READ_ENABLED: "false"

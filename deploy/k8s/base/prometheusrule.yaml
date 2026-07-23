@@ -1,0 +1,138 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: registry-slo
+  labels:
+    app.kubernetes.io/name: agent-skill-registry
+    release: kube-prometheus-stack
+spec:
+  groups:
+    # NOTE: keep byte-identical to deploy/prometheus/rules.yaml groups.
+    - name: registry_sli_availability
+      interval: 30s
+      rules:
+        - record: sli:http_availability_error_ratio:rate5m
+          expr: |
+            sum(rate(http_requests_total{route=~"/v1/.*",status=~"5.."}[5m]))
+            /
+            sum(rate(http_requests_total{route=~"/v1/.*"}[5m]))
+        - record: sli:http_availability_error_ratio:rate30m
+          expr: |
+            sum(rate(http_requests_total{route=~"/v1/.*",status=~"5.."}[30m]))
+            /
+            sum(rate(http_requests_total{route=~"/v1/.*"}[30m]))
+        - record: sli:http_availability_error_ratio:rate1h
+          expr: |
+            sum(rate(http_requests_total{route=~"/v1/.*",status=~"5.."}[1h]))
+            /
+            sum(rate(http_requests_total{route=~"/v1/.*"}[1h]))
+        - record: sli:http_availability_error_ratio:rate6h
+          expr: |
+            sum(rate(http_requests_total{route=~"/v1/.*",status=~"5.."}[6h]))
+            /
+            sum(rate(http_requests_total{route=~"/v1/.*"}[6h]))
+        - record: sli:http_availability:ratio_rate30d
+          expr: |
+            1 - (
+              sum(rate(http_requests_total{route=~"/v1/.*",status=~"5.."}[30d]))
+              /
+              sum(rate(http_requests_total{route=~"/v1/.*"}[30d]))
+            )
+
+    - name: registry_sli_resolve_latency
+      interval: 30s
+      rules:
+        - record: sli:resolve_latency:p99_5m
+          expr: |
+            histogram_quantile(0.99,
+              sum by (le) (rate(http_request_duration_seconds_bucket{route="/v1/packs/{name}/resolve"}[5m])))
+        - record: sli:resolve_latency_under_200ms:ratio_rate30d
+          expr: |
+            sum(rate(http_request_duration_seconds_bucket{route="/v1/packs/{name}/resolve",le="0.2"}[30d]))
+            /
+            sum(rate(http_request_duration_seconds_count{route="/v1/packs/{name}/resolve"}[30d]))
+
+    - name: registry_sli_download
+      interval: 30s
+      rules:
+        - record: sli:download_redirect_error_ratio:rate5m
+          expr: |
+            sum(rate(http_requests_total{route="/v1/packs/{name}/versions/{version}/download",status=~"5.."}[5m]))
+            /
+            sum(rate(http_requests_total{route="/v1/packs/{name}/versions/{version}/download"}[5m]))
+        - record: sli:download_redirect_error_ratio:rate1h
+          expr: |
+            sum(rate(http_requests_total{route="/v1/packs/{name}/versions/{version}/download",status=~"5.."}[1h]))
+            /
+            sum(rate(http_requests_total{route="/v1/packs/{name}/versions/{version}/download"}[1h]))
+        - record: sli:download_redirect:ratio_rate30d
+          expr: |
+            1 - (
+              sum(rate(http_requests_total{route="/v1/packs/{name}/versions/{version}/download",status=~"5.."}[30d]))
+              /
+              sum(rate(http_requests_total{route="/v1/packs/{name}/versions/{version}/download"}[30d]))
+            )
+
+    - name: registry_slo_alerts
+      rules:
+        - alert: AvailabilityFastBurn
+          expr: |
+            sli:http_availability_error_ratio:rate1h > 0.0144
+            and
+            sli:http_availability_error_ratio:rate5m > 0.0144
+          for: 2m
+          labels:
+            severity: page
+            slo: availability
+          annotations:
+            summary: "Availability budget burning fast (14.4x)"
+            description: "5xx ratio on /v1/* exceeds 14.4x the 99.9% budget over both 1h and 5m."
+        - alert: AvailabilitySlowBurn
+          expr: |
+            sli:http_availability_error_ratio:rate6h > 0.006
+            and
+            sli:http_availability_error_ratio:rate30m > 0.006
+          for: 15m
+          labels:
+            severity: ticket
+            slo: availability
+          annotations:
+            summary: "Availability budget burning slowly (6x)"
+            description: "5xx ratio on /v1/* exceeds 6x the 99.9% budget over both 6h and 30m."
+        - alert: DownloadRedirectFastBurn
+          expr: |
+            sli:download_redirect_error_ratio:rate1h > 0.0144
+            and
+            sli:download_redirect_error_ratio:rate5m > 0.0144
+          for: 2m
+          labels:
+            severity: page
+            slo: download_redirect
+          annotations:
+            summary: "Download-redirect budget burning fast (14.4x)"
+            description: "5xx ratio on the download route exceeds 14.4x the 99.9% budget over 1h and 5m."
+        - alert: ResolveLatencyHigh
+          expr: sli:resolve_latency:p99_5m > 0.2
+          for: 10m
+          labels:
+            severity: ticket
+            slo: resolve_latency
+          annotations:
+            summary: "Resolve p99 over 200ms"
+            description: "p99 of resolve latency has exceeded 200ms for 10m (SLO: 99% < 200ms)."
+        - alert: ReadinessFailing
+          expr: max_over_time(registry_ready[2m]) == 0
+          for: 0m
+          labels:
+            severity: page
+          annotations:
+            summary: "Readiness probe failing"
+            description: "registry_ready has been 0 for 2m — pod is draining or a dependency (DB/S3) is down."
+        - alert: ValidationFailureSpike
+          expr: sum(rate(registry_validation_failures_total[5m])) > 1
+          for: 10m
+          labels:
+            severity: ticket
+          annotations:
+            summary: "Elevated publish validation failures"
+            description: "Validation-failure rate > 1/s for 10m — possible abuse or a broken publisher."
