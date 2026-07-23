@@ -54,3 +54,53 @@ func TestLoad_MissingRequired(t *testing.T) {
 		t.Fatal("Load() with no DATABASE_URL/S3_BUCKET = nil error, want error")
 	}
 }
+
+func baseValidConfig() Config {
+	return Config{
+		APIAddr:              ":8080",
+		AdminAddr:            ":9090",
+		DatabaseURL:          "postgres://localhost/registry",
+		S3Bucket:             "skills",
+		S3Region:             "us-east-1",
+		LogLevel:             "info",
+		MaxUploadBytes:       10485760,
+		MaxUncompressedBytes: 52428800,
+		MaxTarballFiles:      2000,
+		PresignTTL:           5 * time.Minute,
+		RequestTimeout:       30 * time.Second,
+		UploadTimeout:        60 * time.Second,
+		ShutdownTimeout:      15 * time.Second,
+	}
+}
+
+func TestValidate(t *testing.T) {
+	tests := []struct {
+		name    string
+		mutate  func(*Config)
+		wantErr bool
+	}{
+		{"valid", func(c *Config) {}, false},
+		{"bad api addr", func(c *Config) { c.APIAddr = "not-an-addr" }, true},
+		{"bad admin addr", func(c *Config) { c.AdminAddr = "nope::" }, true},
+		{"zero upload bytes", func(c *Config) { c.MaxUploadBytes = 0 }, true},
+		{"negative uncompressed", func(c *Config) { c.MaxUncompressedBytes = -1 }, true},
+		{"uncompressed under upload", func(c *Config) { c.MaxUncompressedBytes = 100; c.MaxUploadBytes = 200 }, true},
+		{"zero files", func(c *Config) { c.MaxTarballFiles = 0 }, true},
+		{"zero presign ttl", func(c *Config) { c.PresignTTL = 0 }, true},
+		{"zero shutdown timeout", func(c *Config) { c.ShutdownTimeout = 0 }, true},
+		{"bad log level", func(c *Config) { c.LogLevel = "trace" }, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := baseValidConfig()
+			tt.mutate(&c)
+			err := c.Validate()
+			if tt.wantErr && err == nil {
+				t.Errorf("Validate() = nil, want error")
+			}
+			if !tt.wantErr && err != nil {
+				t.Errorf("Validate() = %v, want nil", err)
+			}
+		})
+	}
+}

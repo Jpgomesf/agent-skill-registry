@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"net"
 	"time"
 
 	"github.com/caarlos0/env/v11"
@@ -50,7 +51,43 @@ func Load() (Config, error) {
 	return c, nil
 }
 
-// Validate checks cross-field invariants. Filled in by Task 1.3.
+// Validate checks cross-field invariants: parseable listen addrs, positive
+// limits, a coherent compressed/uncompressed relationship, positive timeouts,
+// and a known log level. Returns the first violation found.
 func (c Config) Validate() error {
+	if _, _, err := net.SplitHostPort(c.APIAddr); err != nil {
+		return fmt.Errorf("config: invalid API_ADDR %q: %w", c.APIAddr, err)
+	}
+	if _, _, err := net.SplitHostPort(c.AdminAddr); err != nil {
+		return fmt.Errorf("config: invalid ADMIN_ADDR %q: %w", c.AdminAddr, err)
+	}
+	if c.MaxUploadBytes <= 0 {
+		return fmt.Errorf("config: MAX_UPLOAD_BYTES must be positive, got %d", c.MaxUploadBytes)
+	}
+	if c.MaxUncompressedBytes <= 0 {
+		return fmt.Errorf("config: MAX_UNCOMPRESSED_BYTES must be positive, got %d", c.MaxUncompressedBytes)
+	}
+	if c.MaxUncompressedBytes < c.MaxUploadBytes {
+		return fmt.Errorf("config: MAX_UNCOMPRESSED_BYTES (%d) must be >= MAX_UPLOAD_BYTES (%d)",
+			c.MaxUncompressedBytes, c.MaxUploadBytes)
+	}
+	if c.MaxTarballFiles <= 0 {
+		return fmt.Errorf("config: MAX_TARBALL_FILES must be positive, got %d", c.MaxTarballFiles)
+	}
+	for name, d := range map[string]time.Duration{
+		"PRESIGN_TTL":      c.PresignTTL,
+		"REQUEST_TIMEOUT":  c.RequestTimeout,
+		"UPLOAD_TIMEOUT":   c.UploadTimeout,
+		"SHUTDOWN_TIMEOUT": c.ShutdownTimeout,
+	} {
+		if d <= 0 {
+			return fmt.Errorf("config: %s must be positive, got %s", name, d)
+		}
+	}
+	switch c.LogLevel {
+	case "debug", "info", "warn", "error":
+	default:
+		return fmt.Errorf("config: invalid LOG_LEVEL %q (want debug|info|warn|error)", c.LogLevel)
+	}
 	return nil
 }
