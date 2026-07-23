@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
@@ -23,6 +24,10 @@ func (h *Handlers) HandlePublish(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	principal, _ := principalFrom(r.Context())
+	// MaxBytesReader caps the body at MaxUploadBytes, keeping the spool bounded.
+	// It trips at the cap before the service's own size guard can, surfacing a
+	// *http.MaxBytesError that the domain wraps as CodeInternal; intercept it here
+	// (the api layer owns net/http) and map it to the documented 413.
 	body := http.MaxBytesReader(w, r.Body, h.cfg.MaxUploadBytes)
 	res, err := h.svc.Publish(r.Context(), registry.PublishRequest{
 		Name:      name,
@@ -32,6 +37,14 @@ func (h *Handlers) HandlePublish(w http.ResponseWriter, r *http.Request) {
 		Body:      body,
 	})
 	if err != nil {
+		var mbe *http.MaxBytesError
+		if errors.As(err, &mbe) {
+			writeProblem(w, r, &registry.Error{
+				Code:   registry.CodePayloadTooLarge,
+				Detail: "compressed upload exceeds the maximum allowed size",
+			})
+			return
+		}
 		writeProblem(w, r, err)
 		return
 	}
