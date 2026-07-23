@@ -147,3 +147,18 @@ func TestS3StorePresignGetRoundTrip(t *testing.T) {
 		t.Fatalf("downloaded bytes digest mismatch")
 	}
 }
+
+func TestS3StoreHealthCheck(t *testing.T) {
+	store, cleanup := newTestStore(t)
+	defer cleanup()
+	ctx := context.Background()
+
+	if err := store.HealthCheck(ctx); err != nil {
+		t.Fatalf("HealthCheck on existing bucket: %v", err)
+	}
+
+	store.bucket = "does-not-exist"
+	if err := store.HealthCheck(ctx); err == nil {
+		t.Fatal("HealthCheck should fail for a missing bucket")
+	}
+}

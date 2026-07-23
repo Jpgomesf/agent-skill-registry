@@ -2,6 +2,9 @@ package blob
 
 import "testing"
 
+// Compile-time assertion that *S3Store implements Store.
+var _ Store = (*S3Store)(nil)
+
 func TestKey(t *testing.T) {
 	const hex64 = "9f2b1c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f9"
 	tests := []struct {

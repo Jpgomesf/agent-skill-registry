@@ -126,6 +126,17 @@ func (s *S3Store) PresignGet(ctx context.Context, digest, filename string, ttl t
 	return req.URL, nil
 }
 
+// HealthCheck does a HeadBucket for readiness (result cached ~5s by the caller).
+func (s *S3Store) HealthCheck(ctx context.Context) error {
+	_, err := s.client.HeadBucket(ctx, &s3.HeadBucketInput{
+		Bucket: aws.String(s.bucket),
+	})
+	if err != nil {
+		return fmt.Errorf("blob: head bucket %s: %w", s.bucket, err)
+	}
+	return nil
+}
+
 // checksumSHA256 converts a "sha256:<hex>" digest into the base64 form S3
 // expects in ChecksumSHA256, so S3 rejects a corrupted upload at write time.
 func checksumSHA256(digest string) (string, error) {
