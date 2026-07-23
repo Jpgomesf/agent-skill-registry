@@ -1,4 +1,6 @@
-bin/
+/bin/
 *.out
-.DS_Store
+*.test
 coverage.*
+/vendor/
+.DS_Store
