@@ -25,12 +25,7 @@ func run(args []string, logOut io.Writer) error {
 	}
 	switch args[0] {
 	case "serve":
-		cfg, err := config.Load()
-		if err != nil {
-			return err
-		}
-		logger := newLogger(logOut, cfg.LogLevel)
-		return serve(cfg, logger)
+		return runServe(context.Background())
 	case "keys":
 		return runKeys(args[1:], logOut)
 	case "migrate":

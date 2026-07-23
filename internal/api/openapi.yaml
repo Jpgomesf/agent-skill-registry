@@ -1,0 +1,264 @@
+openapi: 3.1.0
+info:
+  title: agent-skill-registry
+  version: "1.0.0"
+  description: Versioned agent skill pack registry — publish, semver-resolve, presigned download.
+servers:
+  - url: /
+paths:
+  /v1/openapi.yaml:
+    get:
+      operationId: getOpenAPI
+      summary: This OpenAPI document (public).
+      responses:
+        "200": { description: The OpenAPI document. }
+  /v1/packs:
+    get:
+      operationId: listPacks
+      summary: List packs (keyset paginated).
+      parameters:
+        - { name: limit, in: query, required: false, schema: { type: integer } }
+        - { name: cursor, in: query, required: false, schema: { type: string } }
+        - { name: q, in: query, required: false, schema: { type: string } }
+      responses:
+        "200":
+          description: A page of packs.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PackPage" }
+        "401": { $ref: "#/components/responses/Problem" }
+  /v1/packs/{name}:
+    get:
+      operationId: getPack
+      summary: Get pack metadata with computed latest version.
+      parameters:
+        - { name: name, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Pack metadata.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PackView" }
+        "404": { $ref: "#/components/responses/Problem" }
+  /v1/packs/{name}/versions:
+    get:
+      operationId: listVersions
+      summary: List versions for a pack.
+      parameters:
+        - { name: name, in: path, required: true, schema: { type: string } }
+        - { name: limit, in: query, required: false, schema: { type: integer } }
+        - { name: cursor, in: query, required: false, schema: { type: string } }
+        - { name: include_yanked, in: query, required: false, schema: { type: boolean } }
+      responses:
+        "200":
+          description: A page of versions.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/VersionPage" }
+        "404": { $ref: "#/components/responses/Problem" }
+    post:
+      operationId: publish
+      summary: Publish a new immutable version (publisher scope).
+      parameters:
+        - { name: name, in: path, required: true, schema: { type: string } }
+        - { name: X-Pack-Version, in: header, required: true, schema: { type: string } }
+        - { name: X-Content-SHA256, in: header, required: false, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/gzip:
+            schema: { type: string, format: binary }
+      responses:
+        "201":
+          description: Created.
+          headers:
+            Location: { schema: { type: string } }
+            ETag: { schema: { type: string } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/VersionView" }
+        "200":
+          description: Idempotent replay (identical digest).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/VersionView" }
+        "409": { $ref: "#/components/responses/Problem" }
+        "413": { $ref: "#/components/responses/Problem" }
+        "422": { $ref: "#/components/responses/Problem" }
+  /v1/packs/{name}/versions/{version}:
+    get:
+      operationId: getVersion
+      summary: Get a single version's metadata.
+      parameters:
+        - { name: name, in: path, required: true, schema: { type: string } }
+        - { name: version, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Version metadata.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/VersionView" }
+        "404": { $ref: "#/components/responses/Problem" }
+  /v1/packs/{name}/versions/{version}/download:
+    get:
+      operationId: download
+      summary: Redirect (302) to a presigned download URL.
+      parameters:
+        - { name: name, in: path, required: true, schema: { type: string } }
+        - { name: version, in: path, required: true, schema: { type: string } }
+      responses:
+        "302":
+          description: Redirect to a presigned GET URL.
+          headers:
+            Location: { schema: { type: string } }
+            Cache-Control: { schema: { type: string } }
+            Warning: { schema: { type: string } }
+        "404": { $ref: "#/components/responses/Problem" }
+  /v1/packs/{name}/versions/{version}/yank:
+    post:
+      operationId: yank
+      summary: Toggle the yanked flag (publisher + owner).
+      parameters:
+        - { name: name, in: path, required: true, schema: { type: string } }
+        - { name: version, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/YankRequest" }
+      responses:
+        "200":
+          description: Updated version view.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/VersionView" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+  /v1/packs/{name}/resolve:
+    get:
+      operationId: resolve
+      summary: Resolve a semver constraint to a concrete version.
+      parameters:
+        - { name: name, in: path, required: true, schema: { type: string } }
+        - { name: constraint, in: query, required: false, schema: { type: string } }
+      responses:
+        "200":
+          description: Resolved version.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ResolveResult" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+  /v1/keys:
+    post:
+      operationId: createKey
+      summary: Mint an API key (admin scope). The plaintext is shown once.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateKeyRequest" }
+      responses:
+        "201":
+          description: Created key (plaintext shown once).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CreateKeyResponse" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "422": { $ref: "#/components/responses/Problem" }
+components:
+  responses:
+    Problem:
+      description: RFC 9457 problem+json error.
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+  schemas:
+    Problem:
+      type: object
+      required: [type, title, status]
+      properties:
+        type: { type: string }
+        title: { type: string }
+        status: { type: integer }
+        detail: { type: string }
+        request_id: { type: string }
+        errors:
+          type: array
+          items:
+            type: object
+            properties:
+              field: { type: string }
+              reason: { type: string }
+    Manifest:
+      type: object
+      required: [name, description]
+      properties:
+        name: { type: string }
+        description: { type: string }
+        version: { type: string }
+        license: { type: string }
+        keywords: { type: array, items: { type: string } }
+    VersionView:
+      type: object
+      required: [name, version, digest, size_bytes, manifest, files, yanked, published_at, published_by, download_url]
+      properties:
+        name: { type: string }
+        version: { type: string }
+        digest: { type: string }
+        size_bytes: { type: integer }
+        manifest: { $ref: "#/components/schemas/Manifest" }
+        files: { type: array, items: { type: string } }
+        yanked: { type: boolean }
+        yanked_reason: { type: string }
+        published_at: { type: string, format: date-time }
+        published_by: { type: string }
+        download_url: { type: string }
+    PackView:
+      type: object
+      required: [name, description, created_at]
+      properties:
+        name: { type: string }
+        description: { type: string }
+        latest_version: { type: [string, "null"] }
+        created_at: { type: string, format: date-time }
+    PackPage:
+      type: object
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/PackView" } }
+        next_cursor: { type: [string, "null"] }
+    VersionPage:
+      type: object
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/VersionView" } }
+        next_cursor: { type: [string, "null"] }
+    ResolveResult:
+      type: object
+      required: [constraint, resolved, digest, download_url]
+      properties:
+        constraint: { type: string }
+        resolved: { type: string }
+        digest: { type: string }
+        download_url: { type: string }
+    YankRequest:
+      type: object
+      required: [yanked]
+      properties:
+        yanked: { type: boolean }
+        reason: { type: string }
+    CreateKeyRequest:
+      type: object
+      required: [owner]
+      properties:
+        owner: { type: string }
+        name: { type: string }
+        scopes: { type: array, items: { type: string, enum: [reader, publisher, admin] } }
+    CreateKeyResponse:
+      type: object
+      required: [id, key, scopes]
+      properties:
+        id: { type: string }
+        key: { type: string }
+        scopes: { type: array, items: { type: string } }
