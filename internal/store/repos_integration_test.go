@@ -361,3 +361,44 @@ func TestPackRepoListPaginatesByKeyset(t *testing.T) {
 		t.Fatalf("q=har returned %+v, want [charlie]", filtered)
 	}
 }
+
+func TestBlobRepoUpsertDedup(t *testing.T) {
+	db := newTestDB(t)
+	ctx := context.Background()
+	blobs := store.NewBlobRepo(db.Pool)
+
+	b := store.Blob{
+		Digest:    "sha256:aaaa",
+		SizeBytes: 40213,
+		S3Key:     "skills/sha256/aa/aaaa.tar.gz",
+	}
+	if err := blobs.Upsert(ctx, b); err != nil {
+		t.Fatalf("first upsert: %v", err)
+	}
+	// Second upsert of the same digest is a no-op, never an error (dedup).
+	dup := b
+	dup.S3Key = "skills/sha256/aa/DIFFERENT.tar.gz"
+	if err := blobs.Upsert(ctx, dup); err != nil {
+		t.Fatalf("dedup upsert: %v", err)
+	}
+
+	got, err := blobs.Get(ctx, "sha256:aaaa")
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if got.SizeBytes != 40213 {
+		t.Fatalf("size = %d, want 40213", got.SizeBytes)
+	}
+	// DO NOTHING => original row wins, second S3Key ignored.
+	if got.S3Key != "skills/sha256/aa/aaaa.tar.gz" {
+		t.Fatalf("s3_key = %q, want original", got.S3Key)
+	}
+}
+
+func TestBlobRepoGetNotFound(t *testing.T) {
+	db := newTestDB(t)
+	_, err := store.NewBlobRepo(db.Pool).Get(context.Background(), "sha256:missing")
+	if !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("err = %v, want ErrNotFound", err)
+	}
+}
