@@ -9,7 +9,7 @@ set -euo pipefail
 
 API_BASE="${API_BASE:-http://localhost:8080}"
 ADMIN_BASE="${ADMIN_BASE:-http://localhost:9090}"
-ADMIN_KEY="${ADMIN_KEY:-${ADMIN_KEY_BOOTSTRAP:-skr_live_admin_bootstrap}}"
+ADMIN_KEY="${ADMIN_KEY:-${ADMIN_KEY_BOOTSTRAP:-skr_live_key_bootstrap_adminsecret0}}"
 # When the registry runs in docker compose it presigns download URLs against the
 # in-network S3 host ("minio:9000"), which the host cannot resolve. Map it to the
 # published MinIO port so the demo can follow the 302 from the host. Set empty to
@@ -46,7 +46,9 @@ KEY="$(curl -fsS -X POST "$API_BASE/v1/keys" \
 build_tarball() {
   local ver="$1" out
   out="$WORK/$PACK-$ver.tar.gz"
-  tar -czf "$out" -C "$EXAMPLE_DIR" .
+  # Archive regular files only: the validator rejects a bare "." directory entry
+  # as a traversal attempt, so we never let `tar .` emit directory members.
+  ( cd "$EXAMPLE_DIR" && find . -type f ! -path '*/__pycache__/*' -print | tar -czf "$out" -T - )
   echo "$out"
 }
 

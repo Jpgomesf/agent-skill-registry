@@ -80,7 +80,7 @@ services:
       S3_ACCESS_KEY_ID: "minioadmin"
       S3_SECRET_ACCESS_KEY: "minioadmin"
       OTEL_EXPORTER_OTLP_ENDPOINT: "otel-collector:4317"
-      ADMIN_KEY_BOOTSTRAP: "skr_live_admin_bootstrap"
+      ADMIN_KEY_BOOTSTRAP: "skr_live_key_bootstrap_adminsecret0"
       LOG_LEVEL: "info"
     ports:
       - "8080:8080"   # business API
