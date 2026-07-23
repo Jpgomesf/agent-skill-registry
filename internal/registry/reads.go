@@ -135,3 +135,46 @@ func (s *Service) ListPacks(ctx context.Context, req ListPacksRequest) (ListPack
 	}
 	return ListPacksResult{Items: items, NextCursor: next}, nil
 }
+
+// ListVersionsRequest is the input to ListVersions.
+type ListVersionsRequest struct {
+	Name          string
+	Limit         int
+	Cursor        string
+	IncludeYanked bool
+}
+
+// ListVersionsResult is a keyset page of versions.
+type ListVersionsResult struct {
+	Items      []VersionView `json:"items"`
+	NextCursor *string       `json:"next_cursor"`
+}
+
+// ListVersions returns a keyset page of versions for a pack. Yanked versions are
+// included only when req.IncludeYanked is true (enforced in the repo query).
+func (s *Service) ListVersions(ctx context.Context, req ListVersionsRequest) (ListVersionsResult, error) {
+	pack, err := s.packs.GetByName(ctx, req.Name)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return ListVersionsResult{}, NotFoundPack(req.Name)
+		}
+		return ListVersionsResult{}, Internal(err)
+	}
+	limit := clampLimit(req.Limit)
+	rows, err := s.versions.List(ctx, pack.ID, store.PageParams{Limit: limit + 1, Cursor: req.Cursor}, req.IncludeYanked)
+	if err != nil {
+		return ListVersionsResult{}, Internal(err)
+	}
+	var next *string
+	if len(rows) > limit {
+		last := rows[limit-1]
+		cur := store.EncodeCursor(last.PublishedAt.Format(time.RFC3339Nano), last.ID)
+		next = &cur
+		rows = rows[:limit]
+	}
+	items := make([]VersionView, 0, len(rows))
+	for _, v := range rows {
+		items = append(items, s.view(req.Name, v))
+	}
+	return ListVersionsResult{Items: items, NextCursor: next}, nil
+}

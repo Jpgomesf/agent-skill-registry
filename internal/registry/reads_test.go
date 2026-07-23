@@ -127,3 +127,31 @@ func TestListPacks(t *testing.T) {
 		t.Fatalf("want nil next_cursor, got %v", *got2.NextCursor)
 	}
 }
+
+func TestListVersions(t *testing.T) {
+	pack := store.Pack{ID: uuid.New(), Name: "web-scraper"}
+	rows := []store.Version{
+		{PackID: pack.ID, ID: uuid.New(), Version: "1.0.0", Manifest: []byte(`{"name":"web-scraper","description":"d"}`), Files: []byte(`["SKILL.md"]`), PublishedAt: time.Unix(1, 0)},
+		{PackID: pack.ID, ID: uuid.New(), Version: "1.1.0", Manifest: []byte(`{"name":"web-scraper","description":"d"}`), Files: []byte(`["SKILL.md"]`), PublishedAt: time.Unix(2, 0)},
+	}
+	s := &Service{
+		packs:    &fakePackRepo{byName: map[string]store.Pack{pack.Name: pack}},
+		versions: &fakeVersionRepo{list: rows},
+	}
+	got, err := s.ListVersions(context.Background(), ListVersionsRequest{Name: "web-scraper", Limit: 1})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(got.Items) != 1 || got.Items[0].Version != "1.0.0" {
+		t.Fatalf("items = %+v", got.Items)
+	}
+	if got.NextCursor == nil {
+		t.Fatal("want next_cursor")
+	}
+
+	_, err = s.ListVersions(context.Background(), ListVersionsRequest{Name: "ghost"})
+	var de *Error
+	if !errors.As(err, &de) || de.Code != CodePackNotFound {
+		t.Fatalf("want pack_not_found, got %v", err)
+	}
+}
