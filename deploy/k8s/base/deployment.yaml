@@ -13,6 +13,11 @@ spec:
     metadata:
       labels:
         app.kubernetes.io/name: agent-skill-registry
+        # component:server disambiguates the long-running server pods from the
+        # migrate Job pods (component:migrate), which share the name label; the
+        # Service selects on this so a running migrate pod never surfaces as an
+        # endpoint for :8080/:9090.
+        app.kubernetes.io/component: server
     spec:
       terminationGracePeriodSeconds: 30
       securityContext:
@@ -60,10 +65,10 @@ spec:
               port: metrics
             initialDelaySeconds: 3
             periodSeconds: 5
-          lifecycle:
-            preStop:
-              exec:
-                command: ["/bin/sleep", "5"]
+          # No preStop hook: the distroless/static image has no shell, and drain
+          # is app-managed (SIGTERM flips /readyz to draining so the Service sheds
+          # this pod before server.Shutdown runs, bounded by
+          # terminationGracePeriodSeconds above).
           volumeMounts:
             - name: tmp
               mountPath: /tmp
