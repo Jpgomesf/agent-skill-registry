@@ -25,13 +25,16 @@ jobs:
           go-version: "1.26"
           cache: true
 
-      # --build-tags=integration lints the integration-tagged files too, so a
-      # finding cannot hide behind a build constraint.
+      # Install the pinned golangci-lint binary directly rather than via
+      # golangci-lint-action, which couples the action major version to the
+      # golangci-lint major version. --build-tags=integration lints the
+      # integration-tagged files too, so a finding cannot hide behind a build
+      # constraint.
       - name: golangci-lint
-        uses: golangci/golangci-lint-action@v6
-        with:
-          version: v2.10.1
-          args: --build-tags=integration
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/golangci/golangci-lint/v2.10.1/install.sh \
+            | sh -s -- -b "$(go env GOPATH)/bin" v2.10.1
+          "$(go env GOPATH)/bin/golangci-lint" run --build-tags=integration ./...
 
       - name: go vet
         run: go vet ./...
@@ -103,7 +106,7 @@ jobs:
             --build-arg VERSION=${{ github.ref_name }} \
             --build-arg COMMIT=${{ github.sha }} .
       - name: Trivy image scan
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: asr:${{ github.sha }}
           format: table

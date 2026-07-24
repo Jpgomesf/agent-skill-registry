@@ -41,7 +41,10 @@ KEY="$(curl -fsS -X POST "$API_BASE/v1/keys" \
   -H "Authorization: Bearer $ADMIN_KEY" \
   -H 'Content-Type: application/json' \
   -d '{"owner":"demo","name":"demo","scopes":["publisher","reader"]}' | jq -r .key)"
-[ -n "$KEY" ] && [ "$KEY" != "null" ] || { echo "demo: failed to mint key" >&2; exit 1; }
+if [ -z "$KEY" ] || [ "$KEY" = "null" ]; then
+  echo "demo: failed to mint key" >&2
+  exit 1
+fi
 
 build_tarball() {
   local ver="$1" out
