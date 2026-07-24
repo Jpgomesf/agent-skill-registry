@@ -25,10 +25,13 @@ jobs:
           go-version: "1.26"
           cache: true
 
+      # --build-tags=integration lints the integration-tagged files too, so a
+      # finding cannot hide behind a build constraint.
       - name: golangci-lint
         uses: golangci/golangci-lint-action@v6
         with:
           version: v2.10.1
+          args: --build-tags=integration
 
       - name: go vet
         run: go vet ./...
@@ -41,3 +44,70 @@ jobs:
 
       - name: govulncheck
         run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+
+  coverage:
+    name: coverage gate (>=70% on core packages)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+      - name: Coverage gate
+        run: make cover-gate
+
+  openapi:
+    name: openapi lint + contract test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+      - name: Install vacuum
+        run: go install github.com/daveshanley/vacuum@latest
+      - name: Lint OpenAPI (fail on errors)
+        run: $(go env GOPATH)/bin/vacuum lint -d -e internal/api/openapi.yaml
+      - name: OpenAPI contract test
+        run: go test ./test/openapi/...
+
+  deploy-validate:
+    name: kustomize (kubeconform) + shellcheck
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+      - name: Install kustomize + kubeconform
+        run: |
+          go install sigs.k8s.io/kustomize/kustomize/v5@latest
+          go install github.com/yannh/kubeconform/cmd/kubeconform@latest
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - name: Validate kustomize manifests
+        run: make k8s-validate
+      - name: Lint demo script
+        run: |
+          sudo apt-get update && sudo apt-get install -y shellcheck
+          bash -n scripts/demo.sh
+          shellcheck scripts/demo.sh
+
+  docker-scan:
+    name: docker build + trivy (fail on HIGH,CRITICAL)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image
+        run: |
+          docker build -t asr:${{ github.sha }} \
+            --build-arg VERSION=${{ github.ref_name }} \
+            --build-arg COMMIT=${{ github.sha }} .
+      - name: Trivy image scan
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: asr:${{ github.sha }}
+          format: table
+          exit-code: "1"
+          ignore-unfixed: true
+          severity: HIGH,CRITICAL
+          vuln-type: os,library

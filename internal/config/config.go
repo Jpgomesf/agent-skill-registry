@@ -74,14 +74,18 @@ func (c Config) Validate() error {
 	if c.MaxTarballFiles <= 0 {
 		return fmt.Errorf("config: MAX_TARBALL_FILES must be positive, got %d", c.MaxTarballFiles)
 	}
-	for name, d := range map[string]time.Duration{
-		"PRESIGN_TTL":      c.PresignTTL,
-		"REQUEST_TIMEOUT":  c.RequestTimeout,
-		"UPLOAD_TIMEOUT":   c.UploadTimeout,
-		"SHUTDOWN_TIMEOUT": c.ShutdownTimeout,
+	// Ordered (not a map) so "the first violation found" is deterministic.
+	for _, t := range []struct {
+		name string
+		d    time.Duration
+	}{
+		{"PRESIGN_TTL", c.PresignTTL},
+		{"REQUEST_TIMEOUT", c.RequestTimeout},
+		{"UPLOAD_TIMEOUT", c.UploadTimeout},
+		{"SHUTDOWN_TIMEOUT", c.ShutdownTimeout},
 	} {
-		if d <= 0 {
-			return fmt.Errorf("config: %s must be positive, got %s", name, d)
+		if t.d <= 0 {
+			return fmt.Errorf("config: %s must be positive, got %s", t.name, t.d)
 		}
 	}
 	switch c.LogLevel {

@@ -71,7 +71,7 @@ func serveHTTP(ctx context.Context, cfg config.Config, logger *slog.Logger) erro
 
 	reg := prometheus.NewRegistry()
 	metrics := observability.NewMetrics(reg)
-	metrics.SetBuildInfo("dev", "none", runtime.Version())
+	metrics.SetBuildInfo(version, commit, runtime.Version())
 	reg.MustRegister(observability.NewPoolCollector(db.Pool))
 
 	svc := newService(db, bs, metrics, cfg) // registry.Metrics seam injected

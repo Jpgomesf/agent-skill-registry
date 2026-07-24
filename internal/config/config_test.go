@@ -1,6 +1,7 @@
 package config
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -70,6 +71,67 @@ func baseValidConfig() Config {
 		RequestTimeout:       30 * time.Second,
 		UploadTimeout:        60 * time.Second,
 		ShutdownTimeout:      15 * time.Second,
+	}
+}
+
+// TestValidate_ReportsFirstTimeoutViolationInOrder locks the map->ordered-slice
+// refactor: when several timeouts are invalid at once, Validate must report the
+// FIRST one in the documented order (PresignTTL -> RequestTimeout ->
+// UploadTimeout -> ShutdownTimeout), deterministically, on every run.
+func TestValidate_ReportsFirstTimeoutViolationInOrder(t *testing.T) {
+	// All four timeout env names, in the documented evaluation order.
+	allNames := []string{"PRESIGN_TTL", "REQUEST_TIMEOUT", "UPLOAD_TIMEOUT", "SHUTDOWN_TIMEOUT"}
+
+	tests := []struct {
+		name   string
+		mutate func(*Config)
+		want   string // the env name Validate must name first
+	}{
+		{
+			"all four invalid -> PRESIGN_TTL",
+			func(c *Config) { c.PresignTTL = 0; c.RequestTimeout = 0; c.UploadTimeout = 0; c.ShutdownTimeout = 0 },
+			"PRESIGN_TTL",
+		},
+		{
+			"presign ok, rest invalid -> REQUEST_TIMEOUT",
+			func(c *Config) { c.RequestTimeout = -1; c.UploadTimeout = 0; c.ShutdownTimeout = 0 },
+			"REQUEST_TIMEOUT",
+		},
+		{
+			"first two ok, rest invalid -> UPLOAD_TIMEOUT",
+			func(c *Config) { c.UploadTimeout = 0; c.ShutdownTimeout = -5 },
+			"UPLOAD_TIMEOUT",
+		},
+		{
+			"only shutdown invalid -> SHUTDOWN_TIMEOUT",
+			func(c *Config) { c.ShutdownTimeout = 0 },
+			"SHUTDOWN_TIMEOUT",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Run repeatedly: a map-based loop would surface a different name on
+			// some iterations; the ordered slice must be stable every time.
+			for i := 0; i < 50; i++ {
+				c := baseValidConfig()
+				tt.mutate(&c)
+				err := c.Validate()
+				if err == nil {
+					t.Fatalf("Validate() = nil, want error naming %s", tt.want)
+				}
+				msg := err.Error()
+				if !strings.Contains(msg, tt.want) {
+					t.Fatalf("Validate() = %q, want it to name %s first", msg, tt.want)
+				}
+				// Exactly one violation is reported: no later timeout name leaks in.
+				for _, other := range allNames {
+					if other != tt.want && strings.Contains(msg, other) {
+						t.Fatalf("Validate() = %q, expected only %s, but also named %s", msg, tt.want, other)
+					}
+				}
+			}
+		})
 	}
 }
 

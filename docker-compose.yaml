@@ -44,6 +44,97 @@ services:
       echo 'bucket skills ready'
       "
 
+  # One-shot migration runner. golang-migrate takes a Postgres advisory lock, so
+  # running it as its own step is safe even alongside multiple registry replicas.
+  migrate:
+    build:
+      context: .
+      args:
+        VERSION: dev
+        COMMIT: compose
+    image: agent-skill-registry:compose
+    command: ["migrate", "up"]
+    environment:
+      DATABASE_URL: "postgres://registry:registry@postgres:5432/registry?sslmode=disable"
+      S3_BUCKET: "skills"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  registry:
+    build:
+      context: .
+      args:
+        VERSION: dev
+        COMMIT: compose
+    image: agent-skill-registry:compose
+    command: ["serve"]
+    environment:
+      API_ADDR: ":8080"
+      ADMIN_ADDR: ":9090"
+      DATABASE_URL: "postgres://registry:registry@postgres:5432/registry?sslmode=disable"
+      S3_ENDPOINT: "http://minio:9000"
+      S3_BUCKET: "skills"
+      S3_REGION: "us-east-1"
+      S3_ACCESS_KEY_ID: "minioadmin"
+      S3_SECRET_ACCESS_KEY: "minioadmin"
+      OTEL_EXPORTER_OTLP_ENDPOINT: "otel-collector:4317"
+      ADMIN_KEY_BOOTSTRAP: "skr_live_key_bootstrap_adminsecret0"
+      LOG_LEVEL: "info"
+    ports:
+      - "8080:8080"   # business API
+      - "9090:9090"   # admin: /healthz, /readyz, /metrics
+    depends_on:
+      postgres:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      createbucket:
+        condition: service_completed_successfully
+      migrate:
+        condition: service_completed_successfully
+
+  jaeger:
+    image: jaegertracing/all-in-one:1.60
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
+    ports:
+      - "16686:16686"   # Jaeger UI
+
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.109.0
+    command: ["--config=/etc/otelcol/config.yaml"]
+    volumes:
+      - ./deploy/compose/otel-collector-config.yaml:/etc/otelcol/config.yaml:ro
+    ports:
+      - "4317:4317"     # OTLP gRPC
+    depends_on:
+      - jaeger
+
+  prometheus:
+    image: prom/prometheus:v2.54.1
+    volumes:
+      - ./deploy/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./deploy/prometheus:/etc/prometheus/rules:ro
+    ports:
+      - "9091:9090"     # host 9091 to avoid clashing with admin :9090
+    depends_on:
+      - registry
+
+  grafana:
+    image: grafana/grafana:11.2.0
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: "Admin"
+    volumes:
+      - ./deploy/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./deploy/grafana/dashboard.json:/var/lib/grafana/dashboards/registry.json:ro
+    ports:
+      - "3000:3000"
+    depends_on:
+      - prometheus
+
 volumes:
   pgdata:
   miniodata:

@@ -1,0 +1,13 @@
+# internal/api/openapi.yaml is //go:embed-compiled into the binary, so it must
+# survive COPY . . — do NOT exclude internal/.
+.git
+.github
+.golangci.yml
+docs
+deploy
+test
+scripts
+examples
+*.md
+Dockerfile
+.dockerignore

@@ -8,6 +8,7 @@ import (
 	"path"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/Masterminds/semver/v3"
 	"github.com/goccy/go-yaml"
@@ -15,6 +16,11 @@ import (
 
 // errTooLarge trips once cumulative decompressed bytes exceed the cap.
 var errTooLarge = errors.New("skillpack: uncompressed size exceeds limit")
+
+// maxSkillMDBytes caps the SKILL.md read. The manifest is metadata, not payload,
+// so it need not be read up to MaxUncompressedBytes; this bound is a
+// defense-in-depth memory guard independent of the archive-wide limit.
+const maxSkillMDBytes int64 = 1 << 20 // 1 MiB
 
 // validationErr builds a single-field *ValidationError.
 func validationErr(field, reason string) *ValidationError {
@@ -127,7 +133,10 @@ func parseManifest(data []byte, packName, expectedVersion string) (Manifest, []s
 	if m.Name == "" || m.Name != packName {
 		errs = append(errs, FieldError{Field: "name", Reason: ReasonBadFrontmatter})
 	}
-	if l := len(strings.TrimSpace(m.Description)); l < 1 || len(m.Description) > 500 {
+	// Spec: description is 1–500 characters. Count runes, not bytes, so a
+	// multibyte description is measured by characters as documented.
+	if trimmed := strings.TrimSpace(m.Description); trimmed == "" ||
+		utf8.RuneCountInString(m.Description) > 500 {
 		errs = append(errs, FieldError{Field: "description", Reason: ReasonBadFrontmatter})
 	}
 	if m.Version != "" {
@@ -194,12 +203,17 @@ func walkTarball(r io.Reader, limits Limits) ([]string, []byte, *ValidationError
 		}
 
 		if clean == "SKILL.md" {
-			data, err := io.ReadAll(tr)
+			// Cap the metadata read: read one byte past the limit so an
+			// oversize SKILL.md is rejected rather than silently truncated.
+			data, err := io.ReadAll(io.LimitReader(tr, maxSkillMDBytes+1))
 			if err != nil {
 				if errors.Is(err, errTooLarge) {
 					return nil, nil, validationErr("archive", ReasonTooLarge)
 				}
 				return nil, nil, validationErr("archive", ReasonNotGzip)
+			}
+			if int64(len(data)) > maxSkillMDBytes {
+				return nil, nil, validationErr("SKILL.md", ReasonTooLarge)
 			}
 			skillMD = data
 		} else if _, err := io.Copy(io.Discard, tr); err != nil {
